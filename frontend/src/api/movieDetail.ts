@@ -157,6 +157,14 @@ export const getDemoMovieDetailApi = async (id: string, signal: AbortSignal): Pr
   return response.data;
 };
 
+export const getMovieRatingApi = async (movieId: string, token: string, signal: AbortSignal) => {
+  const { data } = await httpClient.get<{ movie_id: number; score: number | null }>(`/movies/${movieId}/rating`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  return data.score;
+};
+
 export const updateMovieRatingApi = async (
   movieId: string,
   score: number | null,

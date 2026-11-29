@@ -19,14 +19,18 @@ from app.repositories.movie_repository import (
     list_movies,
     save_movie,
 )
-from app.repositories.rating_repository import delete_rating, upsert_rating
+from app.repositories.rating_repository import (
+    delete_rating,
+    get_rating_score,
+    upsert_rating,
+)
 from app.schemas.movies import (
     MovieDetailResponse,
     MoviePage,
     MovieSort,
     SimilarMoviesResponse,
 )
-from app.schemas.ratings import RatingResponse, RatingUpdate
+from app.schemas.ratings import PersonalRatingResponse, RatingResponse, RatingUpdate
 from app.services.similar_movie_service import get_similar_movies
 
 router = APIRouter(prefix="/movies", tags=["movies"])
@@ -110,6 +114,18 @@ async def similar_movies(
         recommendations = await get_similar_movies(client, tmdb_id)
     response.headers["Cache-Control"] = "no-store"
     return recommendations
+
+
+@router.get("/{movie_id}/rating", response_model=PersonalRatingResponse)
+async def get_movie_rating(
+    movie_id: MovieId, user: CurrentUser, session: DatabaseSession, response: Response
+) -> PersonalRatingResponse:
+    headers = {"Cache-Control": "no-store"}
+    if await session.get(Movie, movie_id) is None:
+        raise HTTPException(404, "Фильм не найден", headers=headers)
+    score = await get_rating_score(session, user.id, movie_id)
+    response.headers.update(headers)
+    return PersonalRatingResponse(movie_id=movie_id, score=score)
 
 
 @router.put("/{movie_id}/rating", response_model=RatingResponse)

@@ -63,18 +63,15 @@
 }
 .userInfo {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  gap: 12px;
   flex: 1;
+  text-decoration: none;
 }
 .displayName {
   font-size: 16px;
   font-weight: 600;
   color: #ffffff;
-}
-.username {
-  font-size: 13px;
-  color: #9ca3af;
 }
 .actions {
   display: flex;
@@ -109,12 +106,27 @@
   color: #ffffff;
   border-color: #ffffff;
 }
+.pagination {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  color: #9ca3af;
+}
+.container button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.error {
+  margin: 0;
+  color: #fca5a5;
+}
 @media (max-width: 600px) {
   .userCard {
     flex-wrap: wrap;
   }
   .actions,
-  .outlineBtn {
+  .userCard > .outlineBtn {
     width: 100%;
     justify-content: flex-end;
   }

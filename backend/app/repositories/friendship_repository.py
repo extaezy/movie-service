@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import case, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,9 +11,38 @@ from app.schemas.friendships import (
     FriendshipDecision,
     FriendUserResponse,
     IncomingFriendRequest,
+    ProfileFriendshipStatus,
 )
 
 FRIEND_PAGE_SIZE = 20
+
+
+async def get_profile_friendship_status(
+    session: AsyncSession, viewer_id: UUID, username: str
+) -> ProfileFriendshipStatus:
+    statement = (
+        select(Friendship.status, Friendship.requested_by_id)
+        .join(
+            User,
+            or_(
+                and_(
+                    Friendship.user_low_id == viewer_id,
+                    Friendship.user_high_id == User.id,
+                ),
+                and_(
+                    Friendship.user_high_id == viewer_id,
+                    Friendship.user_low_id == User.id,
+                ),
+            ),
+        )
+        .where(User.username == username, User.is_active, Friendship.status != "rejected")
+    )
+    friendship = (await session.execute(statement)).one_or_none()
+    if friendship is None:
+        return "none"
+    if friendship.status == "accepted":
+        return "accepted"
+    return "outgoing" if friendship.requested_by_id == viewer_id else "incoming"
 
 
 async def create_friend_request(

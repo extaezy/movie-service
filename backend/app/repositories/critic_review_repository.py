@@ -113,13 +113,23 @@ async def create_critic_review(
 
 
 async def list_critic_reviews(
-    session: AsyncSession, movie_id: int, *, language: str | None, page: int
+    session: AsyncSession,
+    movie_id: int | None,
+    *,
+    language: str | None = None,
+    page: int,
+    published_only: bool = True,
 ) -> CriticReviewPage:
-    filters = [
-        CriticReview.movie_id == movie_id,
-        CriticReview.moderation_status == "published",
-        CriticSource.is_active.is_(True),
-    ]
+    filters = []
+    if movie_id is not None:
+        filters.append(CriticReview.movie_id == movie_id)
+    if published_only:
+        filters.extend(
+            (
+                CriticReview.moderation_status == "published",
+                CriticSource.is_active.is_(True),
+            )
+        )
     if language is not None:
         filters.append(CriticReview.language == language)
     count = (

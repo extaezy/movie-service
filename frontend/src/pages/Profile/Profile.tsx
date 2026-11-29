@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { isAxiosError } from 'axios';
 import { Link, useParams } from 'react-router-dom';
 import { getApiErrorMessage } from '../../api/errors';
+import { getProfileFriendshipStatusApi, sendFriendRequestApi } from '../../api/friends';
+import type { ProfileFriendshipStatus } from '../../api/friends';
 import { getMovieListApi } from '../../api/lists';
 import type { ListType } from '../../api/lists';
 import { getMovieDetailApi } from '../../api/movieDetail';
@@ -197,11 +200,11 @@ function ProfileView({ username, token, isOwnProfile }: ProfileRequest & { isOwn
           {fullProfile?.display_name && <span className={styles.username}>@{profile.username}</span>}
           {fullProfile?.bio && <p className={styles.bio}>{fullProfile.bio}</p>}
         </div>
-        {isOwnProfile && (
+        {isOwnProfile ? (
           <div className={styles.profileActions}>
             <Link to="/profile/me/edit" className={styles.editBtn}>Редактировать профиль</Link>
           </div>
-        )}
+        ) : token && <FriendRequestButton username={profile.username} token={token} />}
       </div>
 
       {/* Если закрытый профиль и не друг */}
@@ -251,6 +254,71 @@ function ProfileView({ username, token, isOwnProfile }: ProfileRequest & { isOwn
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+function FriendRequestButton({ username, token }: { username: string; token: string }) {
+  const [pending, setPending] = useState(false);
+  const [status, setStatus] = useState<ProfileFriendshipStatus | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState('');
+  const request = useRef<AbortController | null>(null);
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    getProfileFriendshipStatusApi(username, token, signal).then(
+      (result) => { if (!signal.aborted) setStatus(result); },
+      (err: unknown) => {
+        if (!signal.aborted) setError(getApiErrorMessage(err, 'Не удалось проверить статус дружбы.'));
+      },
+    );
+    return () => controller.abort();
+  }, [username, token, attempt]);
+
+  const reloadStatus = () => {
+    setError('');
+    setStatus(null);
+    setAttempt((previous) => previous + 1);
+  };
+
+  const send = async () => {
+    if (request.current || status !== 'none') return;
+    const controller = new AbortController();
+    request.current = controller;
+    setPending(true);
+    setError('');
+    try {
+      await sendFriendRequestApi(username, token, controller.signal);
+      if (!controller.signal.aborted) setStatus('outgoing');
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      if (isAxiosError(err) && err.response?.status === 409) reloadStatus();
+      else setError(getApiErrorMessage(err, 'Не удалось отправить заявку.'));
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setPending(false);
+    }
+  };
+
+  return (
+    <div className={styles.friendRequest}>
+      {status === 'accepted' && <span>У вас в друзьях</span>}
+      {status === 'outgoing' && <span role="status">Заявка отправлена</span>}
+      {status === 'incoming' && <span>Входящая заявка</span>}
+      {status === 'none' && (
+        <button type="button" className={styles.friendBtn} onClick={send} disabled={pending}>
+          {pending ? 'Отправляем…' : 'Добавить в друзья'}
+        </button>
+      )}
+      {status === null && !error && <span role="status">Проверяем статус дружбы…</span>}
+      {status === null && error && (
+        <button type="button" className={styles.friendBtn} onClick={reloadStatus}>Повторить</button>
+      )}
+      {error && <p role="alert" className={styles.friendError}>{error}</p>}
     </div>
   );
 }

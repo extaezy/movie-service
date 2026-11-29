@@ -45,6 +45,21 @@ async def get_movie_critic_reviews(
     return reviews
 
 
+@router.get("/admin/critic-reviews", response_model=CriticReviewPage)
+async def get_admin_critic_reviews(
+    admin: CurrentAdmin,
+    session: DatabaseSession,
+    response: Response,
+    movie_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
+    page: Annotated[int, Query(ge=1, le=2147483647)] = 1,
+) -> CriticReviewPage:
+    reviews = await list_critic_reviews(
+        session, movie_id, page=page, published_only=False
+    )
+    response.headers.update(PRIVATE_HEADERS)
+    return reviews
+
+
 @router.post(
     "/admin/critic-reviews", status_code=201, response_model=CriticReviewResponse
 )

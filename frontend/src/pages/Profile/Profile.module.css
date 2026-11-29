@@ -54,6 +54,17 @@
   display: flex;
   gap: 12px;
 }
+.friendRequest {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  max-width: 260px;
+}
+.friendError {
+  margin: 0;
+  color: #fca5a5;
+  font-size: 14px;
+}
 .editBtn,
 .friendBtn {
   background-color: #7c3aed;

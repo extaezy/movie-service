@@ -11,6 +11,7 @@ import {
   createMovieReviewApi,
   getDemoMovieDetailApi,
   getMovieDetailApi,
+  getMovieRatingApi,
   openTmdbMovieApi,
   removeMovieReviewApi,
   rateMovieApi,
@@ -34,6 +35,7 @@ interface MoviePageProps {
 
 type SavedReview = NonNullable<MovieDetail['user_review']>;
 type ReviewAction = 'save' | 'delete';
+type PersonalRating = { movieId: string; token: string } & ({ score: number | null } | { error: string });
 type MoviePageTab = 'overview' | 'recommended';
 
 const releaseDateFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'long', timeZone: 'UTC' });
@@ -48,7 +50,8 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const [savedRating, setSavedRating] = useState<number | null>(null);
+  const [personalRating, setPersonalRating] = useState<PersonalRating | null>(null);
+  const [ratingReadAttempt, setRatingReadAttempt] = useState(0);
   const [ratingPending, setRatingPending] = useState(false);
   const [ratingError, setRatingError] = useState('');
   const ratingSubmission = useRef<AbortController | null>(null);
@@ -148,7 +151,7 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
   }, [recommendationMovieId, recommendationAttempt]);
 
   useEffect(() => {
-    setSavedRating(null);
+    setPersonalRating(null);
     setRatingPending(false);
     setRatingError('');
     return () => {
@@ -157,8 +160,36 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
     };
   }, [id, source, accessToken, attempt]);
 
+  const ratingMovieId = source === 'catalog' && movie?.id === String(Number(id)) ? movie.id : undefined;
+  const currentRating = personalRating?.movieId === ratingMovieId && personalRating?.token === accessToken
+    ? personalRating
+    : null;
+  const ratingLoaded = currentRating !== null && 'score' in currentRating;
+  const ratingLoading = Boolean(ratingMovieId && accessToken && !currentRating);
+  const ratingReadError = currentRating && 'error' in currentRating ? currentRating.error : '';
+
+  useEffect(() => {
+    if (!ratingMovieId || !accessToken) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    getMovieRatingApi(ratingMovieId, accessToken, signal).then(
+      (score) => {
+        if (!signal.aborted) setPersonalRating({ movieId: ratingMovieId, token: accessToken, score });
+      },
+      (err: unknown) => {
+        if (signal.aborted) return;
+        setPersonalRating({
+          movieId: ratingMovieId,
+          token: accessToken,
+          error: getApiErrorMessage(err, 'Не удалось загрузить вашу оценку.'),
+        });
+      },
+    );
+    return () => controller.abort();
+  }, [ratingMovieId, accessToken, ratingReadAttempt]);
+
   const handleRate = async (rating: number | null) => {
-    if (!movie || (!isDemo && !accessToken) || ratingSubmission.current) return;
+    if (!movie || (!isDemo && (!accessToken || !ratingLoaded)) || ratingSubmission.current) return;
     const movieId = movie.id;
     const submission = new AbortController();
     const { signal } = submission;
@@ -177,8 +208,8 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
 
       if (isDemo) {
         setMovie((previous) => previous?.id === movieId ? { ...previous, user_rating: score } : previous);
-      } else {
-        setSavedRating(score);
+      } else if (accessToken) {
+        setPersonalRating({ movieId, token: accessToken, score });
       }
       showToast(score === null ? 'Оценка удалена' : `Оценка ${score} сохранена`);
 
@@ -344,8 +375,8 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
   const releaseDate = movie.release_date ? releaseDateFormat.format(new Date(movie.release_date)) : movie.year;
   const genres = movie.catalog_genres ?? (movie.genres ?? []).map((name) => ({ id: undefined, name }));
   const reviewFieldsDisabled = !isDemo && (!accessToken || pendingReviewAction !== null);
-  const selectedRating = isDemo ? movie.user_rating : savedRating;
-  const ratingDisabled = ratingPending || (!isDemo && !accessToken);
+  const selectedRating = isDemo ? movie.user_rating : ratingLoaded ? currentRating.score : null;
+  const ratingDisabled = ratingPending || (!isDemo && (!accessToken || !ratingLoaded));
 
   return (
     <div className={styles.container}>
@@ -523,7 +554,7 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
           {/* Левая колонка: Оценка и Своя рецензия */}
           <div className={styles.leftColumn}>
             {/* Блок "Моя оценка" */}
-            <div className={styles.card} aria-busy={ratingPending}>
+            <div className={styles.card} aria-busy={ratingLoading || ratingPending}>
               <h3 className={styles.cardTitle}>Моя оценка</h3>
               <div className={styles.ratingSelector}>
                 {Array.from({ length: 10 }, (_, i) => i + 1).map((num) => (
@@ -539,7 +570,7 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
                   </button>
                 ))}
               </div>
-              {(isDemo ? Boolean(selectedRating) : Boolean(accessToken)) && (
+              {selectedRating != null && (
                 <button
                   type="button"
                   className={styles.deleteRateBtn}
@@ -553,6 +584,16 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
                 <Link to="/login" className={styles.actionBtn}>Войти, чтобы поставить оценку</Link>
               )}
               {ratingPending && <p role="status">Обновляем оценку…</p>}
+              {ratingLoading && <p role="status">Загружаем вашу оценку…</p>}
+              {ratingReadError && (
+                <ErrorState
+                  message={ratingReadError}
+                  onRetry={() => {
+                    setPersonalRating(null);
+                    setRatingReadAttempt((previous) => previous + 1);
+                  }}
+                />
+              )}
               {ratingError && <p className={styles.reviewError} role="alert">{ratingError}</p>}
             </div>
 

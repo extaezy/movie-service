@@ -6,6 +6,11 @@ from pydantic import BaseModel, ConfigDict
 
 FriendshipStatus = Literal["pending", "accepted", "rejected"]
 FriendshipDecision = Literal["accepted", "rejected"]
+ProfileFriendshipStatus = Literal["accepted", "incoming", "outgoing", "none"]
+
+
+class ProfileFriendshipResponse(BaseModel):
+    status: ProfileFriendshipStatus
 
 
 class FriendshipResponse(BaseModel):

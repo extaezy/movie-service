@@ -1,12 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { MovieCard } from '../../components/MovieCard/MovieCard';
 import { Spinner } from '../../components/Spinner/Spinner';
 import { EmptyState } from '../../components/EmptyState/EmptyState';
 import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { getApiErrorMessage } from '../../api/errors';
+import { addMovieListEntryApi, getMovieListApi, removeMovieListEntryApi } from '../../api/lists';
+import { openTmdbMovieApi } from '../../api/movieDetail';
 import { getDiscoverMoviesApi, getLocalMoviesApi, getTmdbPosterUrl, searchMoviesApi } from '../../api/movies';
 import type { TmdbGenre, TmdbMovie, TmdbSort } from '../../api/movies';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import styles from './Catalog.module.css';
 
 // Загрузка жанров при монтировании
@@ -34,12 +38,93 @@ const tmdbGenres: TmdbGenre[] = [
 ];
 
 type CatalogMovie = Pick<TmdbMovie, 'tmdb_id' | 'title' | 'release_date' | 'poster_path'> & { id?: number };
+const quickLists = ['watchlist', 'favorite'] as const;
+type QuickList = typeof quickLists[number];
+
+async function loadListMembership(username: string, list: QuickList, token: string, signal: AbortSignal) {
+  const entries = new Map<number, number>();
+  let page = 1;
+  let lastPage = 1;
+  while (page <= lastPage) {
+    const result = await getMovieListApi(username, list, page, token, signal);
+    for (const movie of result.results) entries.set(movie.tmdb_id, movie.id);
+    lastPage = result.total_pages;
+    page++;
+  }
+  return entries;
+}
 
 const CatalogResults = ({ local }: { local: boolean }) => {
   const [movies, setMovies] = useState<CatalogMovie[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState('');
   const [catalogAttempt, setCatalogAttempt] = useState(0);
+  const { user, accessToken } = useAuth();
+  const { showToast } = useToast();
+  const username = user?.username;
+  const [lists, setLists] = useState<Record<QuickList, Map<number, number>> | null>(null);
+  const [listError, setListError] = useState('');
+  const [listAttempt, setListAttempt] = useState(0);
+  const [pendingMovies, setPendingMovies] = useState<number[]>([]);
+  const listRequest = useRef<AbortController | null>(null);
+  const pendingActions = useRef(new Set<number>());
+
+  useEffect(() => {
+    setLists(null);
+    setListError('');
+    setPendingMovies([]);
+    if (!username || !accessToken) return;
+    const controller = new AbortController();
+    listRequest.current = controller;
+    const { signal } = controller;
+    Promise.all(quickLists.map((list) => loadListMembership(username, list, accessToken, signal)))
+      .then(([watchlist, favorite]) => {
+        if (!signal.aborted) setLists({ watchlist, favorite });
+      })
+      .catch((error: unknown) => {
+        if (!signal.aborted) {
+          setListError(getApiErrorMessage(error, 'Не удалось загрузить списки фильмов.'));
+          controller.abort();
+        }
+      });
+    return () => {
+      controller.abort();
+      listRequest.current = null;
+      pendingActions.current.clear();
+    };
+  }, [username, accessToken, listAttempt]);
+
+  const toggleList = async (movie: CatalogMovie, list: QuickList) => {
+    const signal = listRequest.current?.signal;
+    if (!lists || !accessToken || !signal || pendingActions.current.has(movie.tmdb_id)) return;
+    const existingId = lists[list].get(movie.tmdb_id);
+    pendingActions.current.add(movie.tmdb_id);
+    setPendingMovies((previous) => [...previous, movie.tmdb_id]);
+    try {
+      const movieId = existingId ?? movie.id ?? await openTmdbMovieApi(String(movie.tmdb_id), signal);
+      if (existingId !== undefined) {
+        await removeMovieListEntryApi(movieId, list, accessToken, signal);
+      } else {
+        await addMovieListEntryApi(String(movieId), list, accessToken, signal);
+      }
+      if (signal.aborted) return;
+      setLists((previous) => {
+        if (!previous) return previous;
+        const updated = new Map(previous[list]);
+        if (existingId !== undefined) updated.delete(movie.tmdb_id);
+        else updated.set(movie.tmdb_id, movieId);
+        return { ...previous, [list]: updated };
+      });
+      showToast(existingId !== undefined ? 'Фильм удалён из списка' : 'Фильм добавлен в список');
+    } catch (error) {
+      if (!signal.aborted) showToast(getApiErrorMessage(error, 'Не удалось обновить список.'));
+    } finally {
+      if (!signal.aborted) {
+        pendingActions.current.delete(movie.tmdb_id);
+        setPendingMovies((previous) => previous.filter((id) => id !== movie.tmdb_id));
+      }
+    }
+  };
 
   // Фильтры и поиск
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -180,6 +265,7 @@ const CatalogResults = ({ local }: { local: boolean }) => {
         </select>
       </div>
 
+      {listError && <ErrorState message={listError} onRetry={() => setListAttempt((previous) => previous + 1)} />}
       {loading ? (
         <Spinner />
       ) : validationError ? (
@@ -203,7 +289,12 @@ const CatalogResults = ({ local }: { local: boolean }) => {
                     title: movie.title,
                     poster_url: getTmdbPosterUrl(movie.poster_path),
                     year: movie.release_date ? Number(movie.release_date.slice(0, 4)) : undefined,
+                    is_watchlist: lists?.watchlist.has(movie.tmdb_id),
+                    is_favorite: lists?.favorite.has(movie.tmdb_id),
                   }}
+                  actionsDisabled={pendingMovies.includes(movie.tmdb_id)}
+                  onAddToWatchlist={lists ? () => void toggleList(movie, 'watchlist') : undefined}
+                  onToggleFavorite={lists ? () => void toggleList(movie, 'favorite') : undefined}
                 />
               ))}
             </div>
@@ -238,6 +329,7 @@ const CatalogResults = ({ local }: { local: boolean }) => {
 
 export const Catalog: React.FC = () => {
   const [searchParams] = useSearchParams();
+  const { user } = useAuth();
   const local = searchParams.get('catalog') === 'local';
 
   return (
@@ -250,7 +342,7 @@ export const Catalog: React.FC = () => {
           В каталоге
         </Link>
       </nav>
-      <CatalogResults key={local ? 'local' : 'tmdb'} local={local} />
+      <CatalogResults key={`${local ? 'local' : 'tmdb'}:${user?.id ?? ''}`} local={local} />
     </div>
   );
 };

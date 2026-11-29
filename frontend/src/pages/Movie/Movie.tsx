@@ -379,320 +379,331 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
   const ratingDisabled = ratingPending || (!isDemo && (!accessToken || !ratingLoaded));
 
   return (
-    <div className={styles.container}>
+    <div className={styles.page}>
       {/* Hero-блок с замыленным постером на фоне */}
-      <div className={styles.heroSection}>
-        {movie.poster_url && (
+      <section className={styles.hero}>
+        {(movie.backdrop_url || movie.poster_url) && (
           <div
             className={styles.heroBackdrop}
-            style={{ backgroundImage: `url(${movie.poster_url})` }}
+            style={{ backgroundImage: `url(${movie.backdrop_url || movie.poster_url})` }}
             aria-hidden="true"
           />
         )}
-        <div className={styles.heroOverlay} aria-hidden="true" />
+        <div className={styles.heroGradient} aria-hidden="true" />
 
-        <div className={styles.heroContent}>
-          <div className={styles.posterWrapper}>
-            {movie.poster_url && (
-              <img
-                key={movie.poster_url}
-                src={movie.poster_url}
-                alt={movie.title}
-                className={styles.poster}
-                onError={(event) => { event.currentTarget.hidden = true; }}
-              />
-            )}
-          </div>
-          <div className={styles.meta}>
-            <h1 className={styles.title}>{movie.title}</h1>
-            <div className={styles.detailsRow}>
-              {releaseDate && <span className={styles.year}>{releaseDate}</span>}
-              {movie.duration && <span className={styles.duration}>{movie.duration} мин.</span>}
-            </div>
-            <div className={styles.genres}>
-              {genres.map(({ id: genreId, name }) => (
-                user && genreId !== undefined ? (
-                  <Link
-                    key={genreId}
-                    className={styles.genreTag}
-                    to={`/lists/watched?${new URLSearchParams({ genre_id: String(genreId), genre_name: name })}`}
-                    title={`Просмотренные фильмы жанра «${name}»`}
-                  >
-                    {name}
-                  </Link>
-                ) : (
-                  <span key={genreId ?? name} className={styles.genreTag}>{name}</span>
-                )
-              ))}
-            </div>
-            <p className={styles.description}>{movie.description || 'Описание отсутствует.'}</p>
-            {!isDemo && (
-              <div className={styles.ratingsRow}>
-                <div className={styles.ratingBadge}>
-                  <span className={styles.ratingBadgeValue}>
-                    {movie.tmdb_vote_average == null
-                      ? '—'
-                      : ratingFormat.format(movie.tmdb_vote_average)}
-                  </span>
-                  <span className={styles.ratingBadgeLabel}>
-                    TMDB {movie.tmdb_vote_count ? `(${movie.tmdb_vote_count})` : ''}
-                  </span>
-                </div>
-                <div className={styles.ratingBadge}>
-                  <span className={`${styles.ratingBadgeValue} ${styles.localRatingValue}`}>
-                    {movie.average_rating == null
-                      ? '—'
-                      : ratingFormat.format(movie.average_rating)}
-                  </span>
-                  <span className={styles.ratingBadgeLabel}>
-                    MOVIE SERVICE {movie.ratings_count ? `(${movie.ratings_count})` : ''}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {/* Блок добавления в список */}
-            {isDemo ? (
-              <div className={styles.statusTabs}>
-                <button
-                  type="button"
-                  className={`${styles.statusBtn} ${movie.user_status === 'watchlist' ? styles.activeStatus : ''}`}
-                  onClick={() => handleStatusChange('watchlist')}
-                >
-                  Планирую посмотреть
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.statusBtn} ${movie.user_status === 'watched' ? styles.activeStatus : ''}`}
-                  onClick={() => handleStatusChange('watched')}
-                >
-                  Просмотрено
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.statusBtn} ${movie.user_status === 'favorite' ? styles.activeStatus : ''}`}
-                  onClick={() => handleStatusChange('favorite')}
-                >
-                  Любимое
-                </button>
-              </div>
-            ) : (
-              <MovieListButtons
-                key={`${movie.id}:${user?.username ?? ''}:${accessToken ?? ''}`}
-                movieId={movie.id}
-                username={user?.username}
-                accessToken={accessToken}
-              />
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Вкладки под шапкой фильма */}
-      <div className={styles.pageTabs} role="tablist" aria-label="Разделы страницы фильма">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'overview'}
-          className={`${styles.pageTabBtn} ${activeTab === 'overview' ? styles.pageTabActive : ''}`}
-          onClick={() => setActiveTab('overview')}
-        >
-          ОЦЕНКИ И РЕЦЕНЗИИ
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'recommended'}
-          className={`${styles.pageTabBtn} ${activeTab === 'recommended' ? styles.pageTabActive : ''}`}
-          onClick={() => {
-            setActiveTab('recommended');
-            setRecommendationsOpened(true);
-          }}
-        >
-          РЕКОМЕНДОВАННЫЕ ФИЛЬМЫ
-          {recommended && recommended.length > 0 && (
-            <span className={styles.tabCountBadge}>{recommended.length}</span>
-          )}
-        </button>
-      </div>
-
-      {activeTab === 'recommended' ? (
-        <section className={styles.recommendedSection}>
-          {recommendationError ? (
-            <ErrorState
-              message={recommendationError}
-              onRetry={() => {
-                setRecommendationError('');
-                setRecommendationAttempt((previous) => previous + 1);
-              }}
-            />
-          ) : !isDemo && recommended === null ? (
-            <Spinner />
-          ) : recommended && recommended.length > 0 ? (
-            <div className={styles.recommendedGrid}>
-              {recommended.map((item) => (
-                <MovieCard
-                  key={item.tmdb_id}
-                  movie={{
-                    id: String(item.tmdb_id),
-                    title: item.title,
-                    poster_url: getTmdbPosterUrl(item.poster_path),
-                    year: item.release_date ? Number(item.release_date.slice(0, 4)) : undefined,
-                  }}
-                  to={`/movies/tmdb/${item.tmdb_id}`}
+        <div className={styles.heroInner}>
+          <Link to="/" className={styles.backLink}>‹ Каталог</Link>
+          <div className={styles.heroMain}>
+            <div className={styles.posterCard}>
+              {movie.poster_url && (
+                <img
+                  key={movie.poster_url}
+                  src={movie.poster_url}
+                  alt={movie.title}
+                  className={styles.poster}
+                  onError={(event) => { event.currentTarget.hidden = true; }}
                 />
-              ))}
+              )}
             </div>
-          ) : (
-            <div className={styles.card}>
-              <p className={styles.emptyText}>Рекомендованные фильмы пока не найдены.</p>
-            </div>
-          )}
-        </section>
-      ) : (
-        <div className={styles.contentGrid}>
-          {/* Левая колонка: Оценка и Своя рецензия */}
-          <div className={styles.leftColumn}>
-            {/* Блок "Моя оценка" */}
-            <div className={styles.card} aria-busy={ratingLoading || ratingPending}>
-              <h3 className={styles.cardTitle}>Моя оценка</h3>
-              <div className={styles.ratingSelector}>
-                {Array.from({ length: 10 }, (_, i) => i + 1).map((num) => (
-                  <button
-                    key={num}
-                    type="button"
-                    className={`${styles.rateBtn} ${selectedRating === num ? styles.activeRate : ''}`}
-                    aria-pressed={selectedRating === num}
-                    disabled={ratingDisabled}
-                    onClick={() => handleRate(num)}
-                  >
-                    {num}
-                  </button>
+            <div className={styles.heroInfo}>
+              <h1 className={styles.title}>{movie.title}</h1>
+              <div className={styles.metaLine}>
+                {releaseDate && <span className={styles.year}>{releaseDate}</span>}
+                {movie.duration && <span className={styles.duration}>{movie.duration} мин.</span>}
+              </div>
+              <div className={styles.genres}>
+                {genres.map(({ id: genreId, name }) => (
+                  user && genreId !== undefined ? (
+                    <Link
+                      key={genreId}
+                      className={styles.genreTag}
+                      to={`/lists/watched?${new URLSearchParams({ genre_id: String(genreId), genre_name: name })}`}
+                      title={`Просмотренные фильмы жанра «${name}»`}
+                    >
+                      {name}
+                    </Link>
+                  ) : (
+                    <span key={genreId ?? name} className={styles.genreTag}>{name}</span>
+                  )
                 ))}
               </div>
-              {selectedRating != null && (
-                <button
-                  type="button"
-                  className={styles.deleteRateBtn}
-                  disabled={ratingDisabled}
-                  onClick={() => handleRate(null)}
-                >
-                  Удалить оценку
-                </button>
-              )}
-              {!isDemo && !accessToken && (
-                <Link to="/login" className={styles.actionBtn}>Войти, чтобы поставить оценку</Link>
-              )}
-              {ratingPending && <p role="status">Обновляем оценку…</p>}
-              {ratingLoading && <p role="status">Загружаем вашу оценку…</p>}
-              {ratingReadError && (
-                <ErrorState
-                  message={ratingReadError}
-                  onRetry={() => {
-                    setPersonalRating(null);
-                    setRatingReadAttempt((previous) => previous + 1);
-                  }}
-                />
-              )}
-              {ratingError && <p className={styles.reviewError} role="alert">{ratingError}</p>}
-            </div>
-
-            {/* Блок "Моя рецензия" */}
-            <div className={styles.card}>
-              <h3 className={styles.cardTitle}>Моя рецензия</h3>
-              {movie.user_review && !isEditingReview ? (
-                <div className={styles.myReviewView} aria-busy={pendingReviewAction === 'delete'}>
-                  <p className={styles.reviewText}>{movie.user_review.text}</p>
-                  {movie.user_review.is_spoiler && <span className={styles.spoilerTag}>Содержит спойлеры</span>}
-                  <div className={styles.reviewActions}>
-                    <button
-                      type="button"
-                      className={styles.actionBtn}
-                      disabled={reviewFieldsDisabled}
-                      onClick={handleEditReview}
-                    >
-                      Редактировать
-                    </button>
-                    <button
-                      type="button"
-                      className={`${styles.actionBtn} ${styles.danger}`}
-                      disabled={reviewFieldsDisabled}
-                      onClick={handleDeleteReview}
-                    >
-                      {pendingReviewAction === 'delete' ? 'Удаляем…' : 'Удалить'}
-                    </button>
+              <p className={styles.description}>{movie.description || 'Описание отсутствует.'}</p>
+              {!isDemo && (
+                <div className={styles.ratingsGrid}>
+                  <div className={styles.ratingBlock}>
+                    <span className={`${styles.ratingValue} ${styles.kpColor}`}>
+                      {movie.tmdb_vote_average == null
+                        ? '—'
+                        : ratingFormat.format(movie.tmdb_vote_average)}
+                    </span>
+                    <span className={styles.ratingLabel}>
+                      TMDB {movie.tmdb_vote_count ? `(${movie.tmdb_vote_count})` : ''}
+                    </span>
                   </div>
+                  <div className={styles.ratingBlock}>
+                    <span className={`${styles.ratingValue} ${styles.localRatingValue}`}>
+                      {movie.average_rating == null
+                        ? '—'
+                        : ratingFormat.format(movie.average_rating)}
+                    </span>
+                    <span className={styles.ratingLabel}>
+                      MOVIE SERVICE {movie.ratings_count ? `(${movie.ratings_count})` : ''}
+                    </span>
+                  </div>
+                  {accessToken && (
+                    <div className={styles.ratingBlock}>
+                      <span className={styles.ratingValue}>{selectedRating ?? '—'}</span>
+                      <span className={styles.ratingLabel}>МОЯ ОЦЕНКА</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Блок добавления в список */}
+              {isDemo ? (
+                <div className={styles.statusTabs}>
+                  <button
+                    type="button"
+                    className={`${styles.statusBtn} ${movie.user_status === 'watchlist' ? styles.activeStatus : ''}`}
+                    onClick={() => handleStatusChange('watchlist')}
+                  >
+                    Планирую посмотреть
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.statusBtn} ${movie.user_status === 'watched' ? styles.activeStatus : ''}`}
+                    onClick={() => handleStatusChange('watched')}
+                  >
+                    Просмотрено
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.statusBtn} ${movie.user_status === 'favorite' ? styles.activeStatus : ''}`}
+                    onClick={() => handleStatusChange('favorite')}
+                  >
+                    Любимое
+                  </button>
                 </div>
               ) : (
-                <form onSubmit={handleSaveReview} className={styles.reviewForm} aria-busy={pendingReviewAction === 'save'}>
-                  <textarea
-                    className={styles.textarea}
-                    placeholder="Напишите вашу рецензию..."
-                    value={reviewText}
-                    onChange={(e) => setReviewText(e.target.value)}
-                    rows={4}
-                    disabled={reviewFieldsDisabled}
-                  />
-                  <label className={styles.checkboxLabel}>
-                    <input
-                      type="checkbox"
-                      checked={isSpoiler}
-                      disabled={reviewFieldsDisabled}
-                      onChange={(e) => setIsSpoiler(e.target.checked)}
-                    />
-                    Содержит спойлеры
-                  </label>
-                  <div className={styles.formButtons}>
-                    <button
-                      type="submit"
-                      className={styles.saveBtn}
-                      disabled={reviewFieldsDisabled || (!isDemo && (!reviewText.trim() || unchangedReview))}
-                    >
-                      {pendingReviewAction === 'save' ? 'Сохраняем…' : 'Сохранить'}
-                    </button>
-                    {movie.user_review && (
-                      <button
-                        type="button"
-                        className={styles.cancelBtn}
-                        disabled={reviewFieldsDisabled}
-                        onClick={() => {
-                          setIsEditingReview(false);
-                          setReviewError('');
-                        }}
-                      >
-                        Отмена
-                      </button>
-                    )}
-                  </div>
-                  {!isDemo && !accessToken && (
-                    <Link to="/login" className={styles.actionBtn}>Войти, чтобы написать рецензию</Link>
-                  )}
-                </form>
+                <MovieListButtons
+                  key={`${movie.id}:${user?.username ?? ''}:${accessToken ?? ''}`}
+                  movieId={movie.id}
+                  username={user?.username}
+                  accessToken={accessToken}
+                />
               )}
-              {reviewError && <p className={styles.reviewError} role="alert">{reviewError}</p>}
             </div>
           </div>
-
-          {/* Правая колонка: Рецензии других и Рецензии критиков */}
-          <div className={styles.rightColumn}>
-            {/* Рецензии других пользователей */}
-            <UserReviewList
-              key={`${source}:${movie.id}:${reviewRevision}`}
-              movieId={movie.id}
-              demoReviews={isDemo ? movie.reviews ?? [] : undefined}
-              currentUsername={isDemo ? undefined : user?.username}
-              onOwnReview={restoreOwnReview}
-            />
-
-            {/* Рецензии критиков */}
-            <CriticReviewList
-              key={`${source}:${movie.id}`}
-              movieId={movie.id}
-              demoReviews={isDemo ? movie.critic_reviews ?? [] : undefined}
-            />
-          </div>
         </div>
-      )}
+      </section>
+
+      <div className={styles.container}>
+        {/* Вкладки под шапкой фильма */}
+        <div className={styles.pageTabs} role="tablist" aria-label="Разделы страницы фильма">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'overview'}
+            className={`${styles.pageTabBtn} ${activeTab === 'overview' ? styles.pageTabActive : ''}`}
+            onClick={() => setActiveTab('overview')}
+          >
+            ОЦЕНКИ И РЕЦЕНЗИИ
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'recommended'}
+            className={`${styles.pageTabBtn} ${activeTab === 'recommended' ? styles.pageTabActive : ''}`}
+            onClick={() => {
+              setActiveTab('recommended');
+              setRecommendationsOpened(true);
+            }}
+          >
+            РЕКОМЕНДОВАННЫЕ ФИЛЬМЫ
+            {recommended && recommended.length > 0 && (
+              <span className={styles.tabCountBadge}>{recommended.length}</span>
+            )}
+          </button>
+        </div>
+
+        {activeTab === 'recommended' ? (
+          <section className={styles.recommendedSection}>
+            {recommendationError ? (
+              <ErrorState
+                message={recommendationError}
+                onRetry={() => {
+                  setRecommendationError('');
+                  setRecommendationAttempt((previous) => previous + 1);
+                }}
+              />
+            ) : !isDemo && recommended === null ? (
+              <Spinner />
+            ) : recommended && recommended.length > 0 ? (
+              <div className={styles.recommendedGrid}>
+                {recommended.map((item) => (
+                  <MovieCard
+                    key={item.tmdb_id}
+                    movie={{
+                      id: String(item.tmdb_id),
+                      title: item.title,
+                      poster_url: getTmdbPosterUrl(item.poster_path),
+                      year: item.release_date ? Number(item.release_date.slice(0, 4)) : undefined,
+                    }}
+                    to={`/movies/tmdb/${item.tmdb_id}`}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className={styles.card}>
+                <p className={styles.emptyText}>Рекомендованные фильмы пока не найдены.</p>
+              </div>
+            )}
+          </section>
+        ) : (
+          <div className={styles.contentGrid}>
+            {/* Левая колонка: Оценка и Своя рецензия */}
+            <div className={styles.leftColumn}>
+              {/* Блок "Моя оценка" */}
+              <div className={styles.card} aria-busy={ratingLoading || ratingPending}>
+                <h3 className={styles.cardTitle}>Моя оценка</h3>
+                <div className={styles.scoreButtons}>
+                  {Array.from({ length: 10 }, (_, i) => i + 1).map((num) => (
+                    <button
+                      key={num}
+                      type="button"
+                      className={`${styles.scoreBtn} ${selectedRating === num ? styles.scoreBtnActive : ''}`}
+                      aria-pressed={selectedRating === num}
+                      disabled={ratingDisabled}
+                      onClick={() => handleRate(num)}
+                    >
+                      {num}
+                    </button>
+                  ))}
+                </div>
+                {selectedRating != null && (
+                  <button
+                    type="button"
+                    className={styles.clearScoreBtn}
+                    disabled={ratingDisabled}
+                    onClick={() => handleRate(null)}
+                  >
+                    Удалить оценку
+                  </button>
+                )}
+                {!isDemo && !accessToken && (
+                  <Link to="/login" className={styles.actionBtn}>Войти, чтобы поставить оценку</Link>
+                )}
+                {ratingPending && <p role="status">Обновляем оценку…</p>}
+                {ratingLoading && <p role="status">Загружаем вашу оценку…</p>}
+                {ratingReadError && (
+                  <ErrorState
+                    message={ratingReadError}
+                    onRetry={() => {
+                      setPersonalRating(null);
+                      setRatingReadAttempt((previous) => previous + 1);
+                    }}
+                  />
+                )}
+                {ratingError && <p className={styles.reviewError} role="alert">{ratingError}</p>}
+              </div>
+
+              {/* Блок "Моя рецензия" */}
+              <div className={styles.card}>
+                <h3 className={styles.cardTitle}>Моя рецензия</h3>
+                {movie.user_review && !isEditingReview ? (
+                  <div className={styles.myReviewView} aria-busy={pendingReviewAction === 'delete'}>
+                    <p className={styles.reviewText}>{movie.user_review.text}</p>
+                    {movie.user_review.is_spoiler && <span className={styles.spoilerTag}>Содержит спойлеры</span>}
+                    <div className={styles.reviewActions}>
+                      <button
+                        type="button"
+                        className={styles.actionBtn}
+                        disabled={reviewFieldsDisabled}
+                        onClick={handleEditReview}
+                      >
+                        Редактировать
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.actionBtn} ${styles.danger}`}
+                        disabled={reviewFieldsDisabled}
+                        onClick={handleDeleteReview}
+                      >
+                        {pendingReviewAction === 'delete' ? 'Удаляем…' : 'Удалить'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSaveReview} className={styles.reviewForm} aria-busy={pendingReviewAction === 'save'}>
+                    <textarea
+                      className={styles.textarea}
+                      placeholder="Напишите вашу рецензию..."
+                      value={reviewText}
+                      onChange={(e) => setReviewText(e.target.value)}
+                      rows={4}
+                      disabled={reviewFieldsDisabled}
+                    />
+                    <label className={styles.checkboxLabel}>
+                      <input
+                        type="checkbox"
+                        checked={isSpoiler}
+                        disabled={reviewFieldsDisabled}
+                        onChange={(e) => setIsSpoiler(e.target.checked)}
+                      />
+                      Содержит спойлеры
+                    </label>
+                    <div className={styles.formButtons}>
+                      <button
+                        type="submit"
+                        className={styles.saveBtn}
+                        disabled={reviewFieldsDisabled || (!isDemo && (!reviewText.trim() || unchangedReview))}
+                      >
+                        {pendingReviewAction === 'save' ? 'Сохраняем…' : 'Сохранить'}
+                      </button>
+                      {movie.user_review && (
+                        <button
+                          type="button"
+                          className={styles.cancelBtn}
+                          disabled={reviewFieldsDisabled}
+                          onClick={() => {
+                            setIsEditingReview(false);
+                            setReviewError('');
+                          }}
+                        >
+                          Отмена
+                        </button>
+                      )}
+                    </div>
+                    {!isDemo && !accessToken && (
+                      <Link to="/login" className={styles.actionBtn}>Войти, чтобы написать рецензию</Link>
+                    )}
+                  </form>
+                )}
+                {reviewError && <p className={styles.reviewError} role="alert">{reviewError}</p>}
+              </div>
+            </div>
+
+            {/* Правая колонка: Рецензии других и Рецензии критиков */}
+            <div className={styles.rightColumn}>
+              {/* Рецензии других пользователей */}
+              <UserReviewList
+                key={`${source}:${movie.id}:${reviewRevision}`}
+                movieId={movie.id}
+                demoReviews={isDemo ? movie.reviews ?? [] : undefined}
+                currentUsername={isDemo ? undefined : user?.username}
+                onOwnReview={restoreOwnReview}
+              />
+
+              {/* Рецензии критиков */}
+              <CriticReviewList
+                key={`${source}:${movie.id}`}
+                movieId={movie.id}
+                demoReviews={isDemo ? movie.critic_reviews ?? [] : undefined}
+              />
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

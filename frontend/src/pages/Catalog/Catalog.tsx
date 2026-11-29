@@ -85,7 +85,7 @@ const CatalogResults = ({ local }: { local: boolean }) => {
       ? getLocalMoviesApi({
           page,
           year,
-          sort: sort === 'release_date_asc' ? 'release_date_asc' : 'release_date_desc',
+          sort: sort === 'popularity_desc' ? 'release_date_desc' : sort,
         }, controller.signal)
       : debouncedSearch
         ? searchMoviesApi(debouncedSearch, page, controller.signal)
@@ -175,6 +175,8 @@ const CatalogResults = ({ local }: { local: boolean }) => {
           {!local && <option value="popularity_desc">По популярности</option>}
           <option value="release_date_desc">Сначала новые</option>
           <option value="release_date_asc">Сначала старые</option>
+          <option value="rating_desc">Сначала с высоким рейтингом TMDB</option>
+          <option value="rating_asc">Сначала с низким рейтингом TMDB</option>
         </select>
       </div>
 

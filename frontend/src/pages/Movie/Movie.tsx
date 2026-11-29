@@ -20,26 +20,16 @@ import {
   updateMovieRatingApi,
   updateMovieReviewApi,
 } from '../../api/movieDetail';
-import {
-  getDiscoverMoviesApi,
-  getLocalMoviesApi,
-  getTmdbPosterUrl,
-} from '../../api/movies';
+import { getSimilarMoviesApi, getTmdbPosterUrl } from '../../api/movies';
+import type { TmdbMovie } from '../../api/movies';
 import type { MovieDetail, Review } from '../../api/movieDetail';
 import { MovieListButtons } from './MovieListButtons';
+import { CriticReviewList } from './CriticReviewList';
 import { UserReviewList } from './UserReviewList';
 import styles from './Movie.module.css';
 
 interface MoviePageProps {
   source?: 'catalog' | 'tmdb' | 'demo';
-}
-
-interface RecommendedCardItem {
-  id: string;
-  title: string;
-  poster_url: string;
-  year?: number;
-  to: string;
 }
 
 type SavedReview = NonNullable<MovieDetail['user_review']>;
@@ -64,8 +54,10 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
   const ratingSubmission = useRef<AbortController | null>(null);
 
   const [activeTab, setActiveTab] = useState<MoviePageTab>('overview');
-  const [recommended, setRecommended] = useState<RecommendedCardItem[]>([]);
-  const [recommendedLoading, setRecommendedLoading] = useState(false);
+  const [recommendationsOpened, setRecommendationsOpened] = useState(false);
+  const [recommended, setRecommended] = useState<TmdbMovie[] | null>(null);
+  const [recommendationError, setRecommendationError] = useState('');
+  const [recommendationAttempt, setRecommendationAttempt] = useState(0);
 
   const [reviewText, setReviewText] = useState<string>('');
   const [isSpoiler, setIsSpoiler] = useState<boolean>(false);
@@ -92,6 +84,9 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
     setIsEditingReview(false);
     setPendingReviewAction(null);
     setActiveTab('overview');
+    setRecommendationsOpened(false);
+    setRecommended(null);
+    setRecommendationError('');
 
     if (!id || (!isDemo && (!/^\d+$/.test(id) || Number(id) < 1 || Number(id) > 2147483647))) {
       setNotFound(true);
@@ -134,98 +129,23 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
     };
   }, [id, source, isDemo, navigate, attempt]);
 
+  const recommendationMovieId = source === 'catalog' && recommendationsOpened ? movie?.id : undefined;
+
   useEffect(() => {
-    if (!movie || isDemo) {
-      setRecommended([]);
-      return;
-    }
+    if (!recommendationMovieId) return;
 
     const controller = new AbortController();
     const { signal } = controller;
-    setRecommendedLoading(true);
-
-const loadRecommendations = async () => {
-      try {
-        const currentId = String(movie.id);
-        const currentGenreNames = new Set(
-          (movie.catalog_genres ?? []).map((g) => g.name.toLowerCase()),
-        );
-
-        const items: RecommendedCardItem[] = [];
-        const usedIds = new Set<string>([currentId]);
-
-        const localPage = await getLocalMoviesApi({ page: 1, sort: 'release_date_desc' }, signal);
-        const sortedLocal = [...localPage.results].sort((a, b) => {
-          const aMatch = a.genres.some((g) => currentGenreNames.has(g.name.toLowerCase())) ? 1 : 0;
-          const bMatch = b.genres.some((g) => currentGenreNames.has(g.name.toLowerCase())) ? 1 : 0;
-          return bMatch - aMatch;
-        });
-
-        let matchedTmdbGenreId: number | undefined;
-        for (const item of localPage.results) {
-          const foundGenre = item.genres.find((g) => currentGenreNames.has(g.name.toLowerCase()));
-          if (foundGenre?.tmdb_id) {
-            matchedTmdbGenreId = foundGenre.tmdb_id;
-            break;
-          }
-        }
-
-        for (const item of sortedLocal) {
-          const itemId = String(item.id);
-          if (usedIds.has(itemId)) continue;
-          usedIds.add(itemId);
-          items.push({
-            id: itemId,
-            title: item.title,
-            poster_url: getTmdbPosterUrl(item.poster_path),
-            year: item.release_date ? Number(item.release_date.slice(0, 4)) : undefined,
-            to: `/movies/${itemId}`,
-          });
-          if (items.length >= 10) break;
-        }
-
-        if (items.length < 10) {
-          const discoverPage = await getDiscoverMoviesApi(
-            {
-              page: 1,
-              tmdb_genre_id: matchedTmdbGenreId,
-              sort: 'popularity_desc',
-            },
-            signal,
-          );
-
-          for (const tmdbItem of discoverPage.results) {
-            const tmdbId = String(tmdbItem.tmdb_id);
-            if (usedIds.has(`tmdb-${tmdbId}`)) continue;
-            usedIds.add(`tmdb-${tmdbId}`);
-            items.push({
-              id: `tmdb-${tmdbId}`,
-              title: tmdbItem.title,
-              poster_url: getTmdbPosterUrl(tmdbItem.poster_path),
-              year: tmdbItem.release_date ? Number(tmdbItem.release_date.slice(0, 4)) : undefined,
-              to: `/tmdb/${tmdbId}`,
-            });
-            if (items.length >= 10) break;
-          }
-        }
-
+    getSimilarMoviesApi(recommendationMovieId, signal).then(
+      (movies) => { if (!signal.aborted) setRecommended(movies); },
+      (err: unknown) => {
         if (!signal.aborted) {
-          setRecommended(items);
+          setRecommendationError(getApiErrorMessage(err, 'Не удалось загрузить рекомендованные фильмы.'));
         }
-      } catch {
-        if (!signal.aborted) {
-          setRecommended([]);
-        }
-      } finally {
-        if (!signal.aborted) {
-          setRecommendedLoading(false);
-        }
-      }
-    };
-
-    loadRecommendations();
+      },
+    );
     return () => controller.abort();
-  }, [movie, isDemo]);
+  }, [recommendationMovieId, recommendationAttempt]);
 
   useEffect(() => {
     setSavedRating(null);
@@ -553,10 +473,13 @@ const loadRecommendations = async () => {
           role="tab"
           aria-selected={activeTab === 'recommended'}
           className={`${styles.pageTabBtn} ${activeTab === 'recommended' ? styles.pageTabActive : ''}`}
-          onClick={() => setActiveTab('recommended')}
+          onClick={() => {
+            setActiveTab('recommended');
+            setRecommendationsOpened(true);
+          }}
         >
           РЕКОМЕНДОВАННЫЕ ФИЛЬМЫ
-          {recommended.length > 0 && (
+          {recommended && recommended.length > 0 && (
             <span className={styles.tabCountBadge}>{recommended.length}</span>
           )}
         </button>
@@ -564,21 +487,28 @@ const loadRecommendations = async () => {
 
       {activeTab === 'recommended' ? (
         <section className={styles.recommendedSection}>
-          {recommendedLoading ? (
+          {recommendationError ? (
+            <ErrorState
+              message={recommendationError}
+              onRetry={() => {
+                setRecommendationError('');
+                setRecommendationAttempt((previous) => previous + 1);
+              }}
+            />
+          ) : !isDemo && recommended === null ? (
             <Spinner />
-          ) : recommended.length > 0 ? (
+          ) : recommended && recommended.length > 0 ? (
             <div className={styles.recommendedGrid}>
               {recommended.map((item) => (
                 <MovieCard
-                  key={item.id}
+                  key={item.tmdb_id}
                   movie={{
-                    id: item.id,
+                    id: String(item.tmdb_id),
                     title: item.title,
-                    poster_url: item.poster_url,
-                    year: item.year,
-                    is_favorite: false,
+                    poster_url: getTmdbPosterUrl(item.poster_path),
+                    year: item.release_date ? Number(item.release_date.slice(0, 4)) : undefined,
                   }}
-                  to={item.to}
+                  to={`/movies/tmdb/${item.tmdb_id}`}
                 />
               ))}
             </div>
@@ -713,23 +643,12 @@ const loadRecommendations = async () => {
               onOwnReview={restoreOwnReview}
             />
 
-          {/* Рецензии критиков */}
-          <div className={styles.card}>
-            <h3 className={styles.cardTitle}>Рецензии критиков</h3>
-            {movie.critic_reviews && movie.critic_reviews.length > 0 ? (
-              <div className={styles.reviewsList}>
-                {movie.critic_reviews.map((crit) => (
-                  <div key={crit.id} className={styles.criticCard}>
-                    <div className={styles.criticHeader}>
-                      <span className={styles.sourceName}>{crit.source}</span>
-                      <span className={styles.criticName}>{crit.critic}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className={styles.emptyText}>{isDemo ? 'Пока нет рецензий критиков' : 'Рецензии критиков пока не подключены'}</p>
-              )}
-            </div>
+            {/* Рецензии критиков */}
+            <CriticReviewList
+              key={`${source}:${movie.id}`}
+              movieId={movie.id}
+              demoReviews={isDemo ? movie.critic_reviews ?? [] : undefined}
+            />
           </div>
         </div>
       )}

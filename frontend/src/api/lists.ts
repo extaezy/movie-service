@@ -35,13 +35,13 @@ export const getMovieListApi = async (
   username: string,
   listType: ListType,
   page: number,
-  token: string,
+  token: string | null,
   signal: AbortSignal,
   filters?: MovieListFilters,
 ): Promise<MovieListPage> => {
   const { data } = await httpClient.get<MovieListPage>(`/users/${encodeURIComponent(username)}/movies`, {
     params: { list_type: listType, page, ...filters },
-    headers: { Authorization: `Bearer ${token}` },
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     signal,
   });
   return data;

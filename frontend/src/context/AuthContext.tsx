@@ -14,7 +14,7 @@ interface AuthContextType {
   accessToken: string | null;
   loading: boolean;
   login: (credentials: LoginCredentials) => Promise<void>;
-  logout: () => Promise<void>;
+  logout: () => void;
   refreshUser: () => Promise<void>;
 }
 
@@ -28,16 +28,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const fetchUser = async () => {
     setLoading(true);
     setError('');
+    const token = sessionStorage.getItem(ACCESS_TOKEN_KEY);
 
     try {
-      const token = sessionStorage.getItem(ACCESS_TOKEN_KEY);
       if (!token) {
         setUser(null);
         return;
       }
 
-      setUser(await getCurrentUserApi(token));
+      const currentUser = await getCurrentUserApi(token);
+      if (sessionStorage.getItem(ACCESS_TOKEN_KEY) === token) setUser(currentUser);
     } catch (err: unknown) {
+      if (sessionStorage.getItem(ACCESS_TOKEN_KEY) !== token) return;
       if (isAxiosError(err) && err.response?.status === 401) {
         sessionStorage.removeItem(ACCESS_TOKEN_KEY);
         setUser(null);
@@ -60,7 +62,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(currentUser);
   };
 
-  const logout = async () => {};
+  const logout = () => {
+    sessionStorage.removeItem(ACCESS_TOKEN_KEY);
+    setUser(null);
+    setError('');
+    setLoading(false);
+  };
   const accessToken = user ? sessionStorage.getItem(ACCESS_TOKEN_KEY) : null;
 
   return (

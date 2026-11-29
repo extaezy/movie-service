@@ -459,9 +459,35 @@ a.genreTag:focus-visible {
   margin: 0;
   line-height: 1.4;
 }
-.reviewCard .reviewBody {
+.reviewCard .reviewBody,
+.criticCard .reviewBody {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.criticHeader {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.criticTitle {
+  margin: 0;
+  color: #ffffff;
+  overflow-wrap: anywhere;
+}
+.criticMetadata,
+.criticLanguage,
+.criticPagination {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #9ca3af;
+  font-size: 13px;
+}
+.criticLanguage select {
+  color: #ffffff;
+  background: #0f0f14;
+  border: 1px solid #424254;
+  border-radius: 6px;
+  padding: 6px 8px;
 }
 .readMoreLink {
   font-size: 13px;

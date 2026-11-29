@@ -24,9 +24,9 @@ interface TmdbMoviePage {
   results: TmdbMovie[];
 }
 
-type ReleaseDateSort = 'release_date_asc' | 'release_date_desc';
+type LocalMovieSort = 'release_date_asc' | 'release_date_desc' | 'rating_asc' | 'rating_desc';
 
-export type TmdbSort = 'popularity_desc' | ReleaseDateSort;
+export type TmdbSort = 'popularity_desc' | LocalMovieSort;
 
 interface LocalMovie extends Omit<TmdbMovie, 'genre_ids'> {
   id: number;
@@ -42,7 +42,7 @@ interface LocalMoviePage extends Omit<TmdbMoviePage, 'results'> {
 interface LocalCatalogParams {
   page: number;
   year?: number;
-  sort: ReleaseDateSort;
+  sort: LocalMovieSort;
 }
 
 interface DiscoverParams {
@@ -71,6 +71,14 @@ export const getDiscoverMoviesApi = async (
 export const searchMoviesApi = async (q: string, page: number, signal: AbortSignal): Promise<TmdbMoviePage> => {
   const response = await httpClient.get<TmdbMoviePage>('/movies/search', { params: { q, page }, signal });
   return response.data;
+};
+
+export const getSimilarMoviesApi = async (movieId: string, signal: AbortSignal): Promise<TmdbMovie[]> => {
+  const { data } = await httpClient.get<{ results: TmdbMovie[] }>(`/movies/${movieId}/similar`, {
+    signal,
+    timeout: 45_000,
+  });
+  return data.results;
 };
 
 export const getTmdbPosterUrl = (path: string | null): string =>

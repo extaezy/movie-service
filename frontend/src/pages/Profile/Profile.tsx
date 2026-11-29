@@ -1,201 +1,339 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext.tsx';
-import { useToast } from '../../context/ToastContext';
-import { Spinner } from '../../components/Spinner/Spinner';
+import { useEffect, useRef, useState } from 'react';
+import { isAxiosError } from 'axios';
+import { Link, useParams } from 'react-router-dom';
+import { getApiErrorMessage } from '../../api/errors';
+import { getProfileFriendshipStatusApi, sendFriendRequestApi } from '../../api/friends';
+import type { ProfileFriendshipStatus } from '../../api/friends';
+import { getMovieListApi } from '../../api/lists';
+import type { ListType } from '../../api/lists';
+import { getMovieDetailApi } from '../../api/movieDetail';
+import { getTmdbPosterUrl } from '../../api/movies';
+import { getProfileRatingsApi, getProfileReviewsApi, getUserProfileApi } from '../../api/profile';
+import type { UserProfile } from '../../api/profile';
+import { EmptyState } from '../../components/EmptyState/EmptyState';
 import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { MovieCard } from '../../components/MovieCard/MovieCard';
-import { getUserProfileApi, sendFriendRequestApi } from '../../api/profile';
-import type { UserProfile } from '../../api/profile';
+import { Spinner } from '../../components/Spinner/Spinner';
+import { useAuth } from '../../context/AuthContext';
 import styles from './Profile.module.css';
 
-export const Profile: React.FC = () => {
-  const { username } = useParams<{ username: string }>();
-  const { user: currentUser } = useAuth();
-  const { showToast } = useToast();
+const profileTabs = { lists: 'Списки', ratings: 'Оценки', reviews: 'Рецензии' };
+const listTabs = { watchlist: 'Планирую посмотреть', watched: 'Просмотрено', favorite: 'Любимое' };
 
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<boolean>(false);
+type ProfileTab = keyof typeof profileTabs;
 
-  // Активная вкладка: 'lists' | 'ratings' | 'reviews'
-  const [activeTab, setActiveTab] = useState<'lists' | 'ratings' | 'reviews'>('lists');
-  // Подвкладка для списков: 'watchlist' | 'watched' | 'favorite'
-  const [activeListSubTab, setActiveListSubTab] = useState<'watchlist' | 'watched' | 'favorite'>('watchlist');
+interface ProfileRequest {
+  username: string;
+  token: string | null;
+}
 
-  const isOwnProfile = currentUser?.username === username;
+async function loadProfileSection(
+  { username, token }: ProfileRequest,
+  tab: ProfileTab,
+  listType: ListType,
+  page: number,
+  signal: AbortSignal,
+) {
+  if (tab === 'lists') {
+    const { results, total_pages } = await getMovieListApi(username, listType, page, token, signal);
+    return { tab, entries: results, totalPages: total_pages };
+  }
 
-  const fetchProfile = useCallback(async () => {
-    if (!username) return;
-    setLoading(true);
-    setError(false);
+  const loadMovie = async (id: number) => {
     try {
-      const data = await getUserProfileApi(username);
-      setProfile(data);
+      return await getMovieDetailApi(String(id), signal);
     } catch {
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, [username]);
-
-  useEffect(() => {
-    fetchProfile();
-  }, [fetchProfile]);
-
-  const handleSendFriendRequest = async () => {
-    if (!profile) return;
-    try {
-      await sendFriendRequestApi(profile.username);
-      setProfile((prev) => (prev ? { ...prev, pending_request: true } : null));
-      showToast('Заявка в друзья отправлена');
-    } catch {
-      showToast('Не удалось отправить заявку');
+      return { title: `Фильм №${id}`, poster_url: '', release_date: undefined };
     }
   };
 
-  if (loading) return <Spinner />;
-  if (error || !profile) return <ErrorState onRetry={fetchProfile} message="Профиль не найден или ошибка загрузки" />;
+  if (tab === 'ratings') {
+    const { results, total_pages } = await getProfileRatingsApi(username, page, token, signal);
+    const entries = await Promise.all(results.map(async (rating) => ({
+      ...rating,
+      movie: await loadMovie(rating.movie_id),
+    })));
+    return { tab, entries, totalPages: total_pages };
+  }
 
-  const showFullContent = isOwnProfile || profile.is_friend || !profile.is_private;
+  const { results, total_pages } = await getProfileReviewsApi(username, page, token, signal);
+  const entries = await Promise.all(results.map(async (review) => ({
+    ...review,
+    movie: await loadMovie(review.movie_id),
+  })));
+  return { tab, entries, totalPages: total_pages };
+}
+
+const emptyMessages = { lists: 'Список пуст', ratings: 'Нет оценок', reviews: 'Нет рецензий' };
+
+function ProfileSection({ username, token, tab, listType }: ProfileRequest & { tab: ProfileTab; listType: ListType }) {
+  const [page, setPage] = useState(1);
+  const [attempt, setAttempt] = useState(0);
+  const [section, setSection] = useState<Awaited<ReturnType<typeof loadProfileSection>> | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadProfileSection({ username, token }, tab, listType, page, signal).then(
+      (data) => { if (!signal.aborted) setSection(data); },
+      (err: unknown) => {
+        if (!signal.aborted) setError(getApiErrorMessage(err, 'Не удалось загрузить раздел профиля.'));
+      },
+    );
+    return () => controller.abort();
+  }, [username, token, tab, listType, page, attempt]);
+
+  const changePage = (nextPage: number) => {
+    setSection(null);
+    setPage(nextPage);
+  };
+
+  if (error) return <ErrorState message={error} onRetry={() => { setError(''); setAttempt(attempt + 1); }} />;
+  if (!section) return <Spinner />;
+
+  return (
+    <>
+      {section.entries.length === 0 && <EmptyState message={emptyMessages[tab]} />}
+      {section.tab === 'lists' && (
+        <div className={styles.moviesGrid}>
+          {section.entries.map((movie) => (
+            <MovieCard
+              key={movie.id}
+              movie={{
+                id: String(movie.id),
+                title: movie.title,
+                poster_url: getTmdbPosterUrl(movie.poster_path),
+                is_favorite: listType === 'favorite',
+                year: movie.release_date ? Number(movie.release_date.slice(0, 4)) : undefined,
+              }}
+              to={`/movies/${movie.id}`}
+            />
+          ))}
+        </div>
+      )}
+      {section.tab === 'ratings' && (
+        <div className={styles.moviesGrid}>
+          {section.entries.map(({ movie_id, score, movie }) => (
+            <div key={movie_id} className={styles.ratedCardWrapper}>
+              <MovieCard
+                movie={{
+                  id: String(movie_id),
+                  title: movie.title,
+                  poster_url: movie.poster_url,
+                  year: movie.release_date ? Number(movie.release_date.slice(0, 4)) : undefined,
+                }}
+                to={`/movies/${movie_id}`}
+              />
+              <div className={styles.ratingBadge}>★ {score}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      {section.tab === 'reviews' && (
+        <div className={styles.reviewsList}>
+          {section.entries.map((review) => (
+            <div key={review.id} className={styles.reviewCard}>
+              <div className={styles.reviewHeader}>
+                <Link to={`/movies/${review.movie_id}`} className={styles.movieLink}>{review.movie.title}</Link>
+                <span className={styles.reviewDate}>{new Date(review.created_at).toLocaleDateString('ru-RU')}</span>
+              </div>
+              {review.contains_spoilers && <span className={styles.spoilerTag}>Спойлер</span>}
+              <p className={styles.reviewBody}>{review.text}</p>
+            </div>
+          ))}
+        </div>
+      )}
+      {(page > 1 || section.totalPages > 1) && (
+        <nav className={styles.pagination} aria-label="Страницы раздела">
+          <button type="button" className={styles.subTabBtn} disabled={page === 1} onClick={() => changePage(page - 1)}>
+            Назад
+          </button>
+          <span>Страница {page}</span>
+          <button type="button" className={styles.subTabBtn} disabled={page >= section.totalPages} onClick={() => changePage(page + 1)}>
+            Далее
+          </button>
+        </nav>
+      )}
+    </>
+  );
+}
+
+function ProfileView({ username, token, isOwnProfile }: ProfileRequest & { isOwnProfile: boolean }) {
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+
+  // Активная вкладка: 'lists' | 'ratings' | 'reviews'
+  const [activeTab, setActiveTab] = useState<ProfileTab>('lists');
+  // Подвкладка для списков: 'watchlist' | 'watched' | 'favorite'
+  const [activeListSubTab, setActiveListSubTab] = useState<ListType>('watchlist');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    getUserProfileApi(username, token, signal).then(
+      (data) => { if (!signal.aborted) setProfile(data); },
+      (err: unknown) => {
+        if (!signal.aborted) setError(getApiErrorMessage(err, 'Не удалось загрузить профиль.'));
+      },
+    );
+    return () => controller.abort();
+  }, [username, token, attempt]);
+
+  if (error) return <ErrorState message={error} onRetry={() => { setError(''); setAttempt(attempt + 1); }} />;
+  if (!profile) return <Spinner />;
+
+  const fullProfile = 'id' in profile ? profile : null;
 
   return (
     <div className={styles.container}>
       {/* Шапка профиля */}
       <div className={styles.profileHeader}>
-        <img
-          src={profile.avatar_url || 'https://via.placeholder.com/96'}
-          alt={profile.username}
-          className={styles.avatar}
-        />
+        {profile.avatar_url ? (
+          <img src={profile.avatar_url} alt="" className={styles.avatar} />
+        ) : (
+          <div className={styles.avatar} aria-hidden="true" />
+        )}
         <div className={styles.profileInfo}>
-          <h1 className={styles.displayName}>{profile.display_name || profile.username}</h1>
-          <span className={styles.username}>@{profile.username}</span>
-          {profile.bio && <p className={styles.bio}>{profile.bio}</p>}
+          <h1 className={styles.displayName}>{fullProfile?.display_name || profile.username}</h1>
+          {fullProfile?.display_name && <span className={styles.username}>@{profile.username}</span>}
+          {fullProfile?.bio && <p className={styles.bio}>{fullProfile.bio}</p>}
         </div>
-        <div className={styles.profileActions}>
-          {isOwnProfile ? (
-            <Link to="/profile/me/edit" className={styles.editBtn}>
-              Редактировать профиль
-            </Link>
-          ) : (
-            !profile.is_friend && (
-              <button
-                className={styles.friendBtn}
-                onClick={handleSendFriendRequest}
-                disabled={profile.pending_request}
-              >
-                {profile.pending_request ? 'Заявка отправлена' : 'Добавить в друзья'}
-              </button>
-            )
-          )}
-        </div>
+        {isOwnProfile ? (
+          <div className={styles.profileActions}>
+            <Link to="/profile/me/edit" className={styles.editBtn}>Редактировать профиль</Link>
+          </div>
+        ) : token && <FriendRequestButton username={profile.username} token={token} />}
       </div>
 
       {/* Если закрытый профиль и не друг */}
-      {!showFullContent ? (
-        <div className={styles.privateNotice}>
-          <p>Этот профиль закрыт. Добавьте пользователя в друзья, чтобы просматривать его списки, оценки и рецензии.</p>
-        </div>
+      {!fullProfile ? (
+        <div className={styles.privateNotice}>Этот профиль закрыт.</div>
       ) : (
         <>
           {/* Табы профиля */}
           <div className={styles.tabsBar}>
-            <button
-              className={`${styles.tabBtn} ${activeTab === 'lists' ? styles.activeTab : ''}`}
-              onClick={() => setActiveTab('lists')}
-            >
-              Списки
-            </button>
-            <button
-              className={`${styles.tabBtn} ${activeTab === 'ratings' ? styles.activeTab : ''}`}
-              onClick={() => setActiveTab('ratings')}
-            >
-              Оценки
-            </button>
-            <button
-              className={`${styles.tabBtn} ${activeTab === 'reviews' ? styles.activeTab : ''}`}
-              onClick={() => setActiveTab('reviews')}
-            >
-              Рецензии
-            </button>
+            {(Object.keys(profileTabs) as ProfileTab[]).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                className={`${styles.tabBtn} ${activeTab === tab ? styles.activeTab : ''}`}
+                aria-pressed={activeTab === tab}
+                onClick={() => setActiveTab(tab)}
+              >
+                {profileTabs[tab]}
+              </button>
+            ))}
           </div>
 
           {/* Содержимое вкладок */}
-          {activeTab === 'lists' && (
-            <div className={styles.tabContent}>
+          <div className={styles.tabContent}>
+            {activeTab === 'lists' && (
               <div className={styles.subTabsBar}>
-                <button
-                  className={`${styles.subTabBtn} ${activeListSubTab === 'watchlist' ? styles.activeSubTab : ''}`}
-                  onClick={() => setActiveListSubTab('watchlist')}
-                >
-                  Планирую посмотреть
-                </button>
-                <button
-                  className={`${styles.subTabBtn} ${activeListSubTab === 'watched' ? styles.activeSubTab : ''}`}
-                  onClick={() => setActiveListSubTab('watched')}
-                >
-                  Просмотрено
-                </button>
-                <button
-                  className={`${styles.subTabBtn} ${activeListSubTab === 'favorite' ? styles.activeSubTab : ''}`}
-                  onClick={() => setActiveListSubTab('favorite')}
-                >
-                  Любимое
-                </button>
+                {(Object.keys(listTabs) as ListType[]).map((listType) => (
+                  <button
+                    key={listType}
+                    type="button"
+                    className={`${styles.subTabBtn} ${activeListSubTab === listType ? styles.activeSubTab : ''}`}
+                    aria-pressed={activeListSubTab === listType}
+                    onClick={() => setActiveListSubTab(listType)}
+                  >
+                    {listTabs[listType]}
+                  </button>
+                ))}
               </div>
-
-              <div className={styles.moviesGrid}>
-                {profile.lists?.[activeListSubTab]?.length ? (
-                  profile.lists[activeListSubTab].map((movie) => (
-                    <MovieCard key={movie.id} movie={movie} to={`/demo/movies/${movie.id}`} />
-                  ))
-                ) : (
-                  <p className={styles.emptyText}>Список пуст</p>
-                )}
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'ratings' && (
-            <div className={styles.tabContent}>
-              <div className={styles.moviesGrid}>
-                {profile.ratings?.length ? (
-                  profile.ratings.map((item) => (
-                    <div key={item.movie.id} className={styles.ratedCardWrapper}>
-                      <MovieCard movie={item.movie} to={`/demo/movies/${item.movie.id}`} />
-                      <div className={styles.ratingBadge}>★ {item.rating}</div>
-                    </div>
-                  ))
-                ) : (
-                  <p className={styles.emptyText}>Нет оценок</p>
-                )}
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'reviews' && (
-            <div className={styles.reviewsList}>
-              {profile.reviews?.length ? (
-                profile.reviews.map((rev) => (
-                  <div key={rev.id} className={styles.reviewCard}>
-                    <div className={styles.reviewHeader}>
-                      <Link to={`/demo/movies/${rev.movie.id}`} className={styles.movieLink}>
-                        {rev.movie.title}
-                      </Link>
-                      <span className={styles.reviewDate}>{new Date(rev.created_at).toLocaleDateString()}</span>
-                    </div>
-                    {rev.is_spoiler && <span className={styles.spoilerTag}>Спойлер</span>}
-                    <p className={styles.reviewBody}>{rev.text}</p>
-                  </div>
-                ))
-              ) : (
-                <p className={styles.emptyText}>Нет рецензий</p>
-              )}
-            </div>
-          )}
+            )}
+            <ProfileSection
+              key={`${activeTab}:${activeListSubTab}`}
+              username={username}
+              token={token}
+              tab={activeTab}
+              listType={activeListSubTab}
+            />
+          </div>
         </>
       )}
     </div>
   );
-};
+}
+
+function FriendRequestButton({ username, token }: { username: string; token: string }) {
+  const [pending, setPending] = useState(false);
+  const [status, setStatus] = useState<ProfileFriendshipStatus | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState('');
+  const request = useRef<AbortController | null>(null);
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    getProfileFriendshipStatusApi(username, token, signal).then(
+      (result) => { if (!signal.aborted) setStatus(result); },
+      (err: unknown) => {
+        if (!signal.aborted) setError(getApiErrorMessage(err, 'Не удалось проверить статус дружбы.'));
+      },
+    );
+    return () => controller.abort();
+  }, [username, token, attempt]);
+
+  const reloadStatus = () => {
+    setError('');
+    setStatus(null);
+    setAttempt((previous) => previous + 1);
+  };
+
+  const send = async () => {
+    if (request.current || status !== 'none') return;
+    const controller = new AbortController();
+    request.current = controller;
+    setPending(true);
+    setError('');
+    try {
+      await sendFriendRequestApi(username, token, controller.signal);
+      if (!controller.signal.aborted) setStatus('outgoing');
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      if (isAxiosError(err) && err.response?.status === 409) reloadStatus();
+      else setError(getApiErrorMessage(err, 'Не удалось отправить заявку.'));
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setPending(false);
+    }
+  };
+
+  return (
+    <div className={styles.friendRequest}>
+      {status === 'accepted' && <span>У вас в друзьях</span>}
+      {status === 'outgoing' && <span role="status">Заявка отправлена</span>}
+      {status === 'incoming' && <span>Входящая заявка</span>}
+      {status === 'none' && (
+        <button type="button" className={styles.friendBtn} onClick={send} disabled={pending}>
+          {pending ? 'Отправляем…' : 'Добавить в друзья'}
+        </button>
+      )}
+      {status === null && !error && <span role="status">Проверяем статус дружбы…</span>}
+      {status === null && error && (
+        <button type="button" className={styles.friendBtn} onClick={reloadStatus}>Повторить</button>
+      )}
+      {error && <p role="alert" className={styles.friendError}>{error}</p>}
+    </div>
+  );
+}
+
+export function Profile() {
+  const { username } = useParams<{ username: string }>();
+  const { user, accessToken } = useAuth();
+
+  if (!username) return <ErrorState message="Профиль не найден." />;
+  return (
+    <ProfileView
+      key={JSON.stringify([username, accessToken])}
+      username={username}
+      token={accessToken}
+      isOwnProfile={user?.username === username}
+    />
+  );
+}

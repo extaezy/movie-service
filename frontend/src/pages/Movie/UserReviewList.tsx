@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { getApiErrorMessage } from '../../api/errors';
 import { getMovieReviewsApi } from '../../api/movieDetail';
 import type { Review } from '../../api/movieDetail';
@@ -25,6 +26,7 @@ export const UserReviewList = ({ movieId, demoReviews, currentUsername, onOwnRev
   const [request, setRequest] = useState({ page: 1 });
   const [loading, setLoading] = useState(!isDemo);
   const [error, setError] = useState('');
+  const [revealedSpoilers, setRevealedSpoilers] = useState<string[]>([]);
 
   useEffect(() => {
     if (isDemo) return;
@@ -70,13 +72,25 @@ export const UserReviewList = ({ movieId, demoReviews, currentUsername, onOwnRev
           {reviews.map((review) => (
             <div key={review.id} className={styles.reviewCard}>
               <div className={styles.reviewHeader}>
-                <span className={styles.authorName}>{review.author.display_name || review.author.username}</span>
+                <Link
+                  to={`/profile/${encodeURIComponent(review.author.username)}`}
+                  className={styles.authorName}
+                >
+                  {review.author.display_name || review.author.username}
+                </Link>
                 <time className={styles.reviewDate} dateTime={review.created_at}>
                   {new Date(review.created_at).toLocaleDateString()}
                 </time>
               </div>
-              {review.is_spoiler && <span className={styles.spoilerTag}>Спойлер</span>}
-              <p className={styles.reviewBody}>{review.text}</p>
+              {review.is_spoiler && !revealedSpoilers.includes(review.id) ? (
+                <button
+                  type="button"
+                  className={styles.revealSpoilerBtn}
+                  onClick={() => setRevealedSpoilers((previous) => [...previous, review.id])}
+                >
+                  Показать рецензию со спойлером
+                </button>
+              ) : <p className={styles.reviewBody}>{review.text}</p>}
             </div>
           ))}
         </div>

@@ -14,6 +14,7 @@ import { EditProfile } from './pages/EditProfile/EditProfile';
 import { Lists } from './pages/Lists/Lists';
 import { SavedMovieList } from './pages/Lists/SavedMovieList';
 import { Friends } from './pages/Friends/Friends';
+import { Admin } from './pages/Admin/Admin';
 
 // Защищённый маршрут
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -63,6 +64,14 @@ const AppLayout: React.FC = () => {
             element={
               <ProtectedRoute>
                 <Lists />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute>
+                <Admin />
               </ProtectedRoute>
             }
           />

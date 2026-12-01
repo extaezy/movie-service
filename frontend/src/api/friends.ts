@@ -1,30 +1,70 @@
-import { apiClient } from './client';
-import type { User } from '../types';
+import { httpClient } from './httpClient';
 
-export interface FriendRequest {
+export type ProfileFriendshipStatus = 'accepted' | 'incoming' | 'outgoing' | 'none';
+
+export const getProfileFriendshipStatusApi = async (username: string, token: string, signal: AbortSignal) => {
+  const { data } = await httpClient.get<{ status: ProfileFriendshipStatus }>(`/friends/status/${encodeURIComponent(username)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  return data.status;
+};
+
+export interface FriendUser {
   id: string;
-  sender: User;
+  username: string;
+  avatar_url: string | null;
+}
+
+interface FriendRequest {
+  id: number;
+  sender: FriendUser;
   created_at: string;
 }
 
-export const getFriendsApi = async (): Promise<User[]> => {
-  const response = await apiClient.get<User[]>('/friends');
-  return response.data;
+interface FriendPage<T> {
+  page: number;
+  page_size: number;
+  total_results: number;
+  total_pages: number;
+  results: T[];
+}
+
+export const getFriendsApi = async (page: number, token: string, signal: AbortSignal) => {
+  const { data } = await httpClient.get<FriendPage<FriendUser>>('/friends', {
+    params: { page },
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  return data;
 };
 
-export const getIncomingRequestsApi = async (): Promise<FriendRequest[]> => {
-  const response = await apiClient.get<FriendRequest[]>('/friends/requests/incoming');
-  return response.data;
+export const getIncomingRequestsApi = async (page: number, token: string, signal: AbortSignal) => {
+  const { data } = await httpClient.get<FriendPage<FriendRequest>>('/friends/requests', {
+    params: { page },
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  return data;
 };
 
-export const acceptFriendRequestApi = async (requestId: string): Promise<void> => {
-  await apiClient.post(`/friends/requests/${requestId}/accept`);
+export const sendFriendRequestApi = async (username: string, token: string, signal: AbortSignal) => {
+  await httpClient.post(`/friends/requests/by-username/${encodeURIComponent(username)}`, undefined, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
 };
 
-export const declineFriendRequestApi = async (requestId: string): Promise<void> => {
-  await apiClient.post(`/friends/requests/${requestId}/decline`);
+export const decideFriendRequestApi = async (id: number, decision: 'accept' | 'reject', token: string, signal: AbortSignal) => {
+  await httpClient.post(`/friends/requests/${id}/${decision}`, undefined, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
 };
 
-export const removeFriendApi = async (username: string): Promise<void> => {
-  await apiClient.delete(`/friends/${username}`);
+export const removeFriendApi = async (id: string, token: string, signal: AbortSignal) => {
+  await httpClient.delete(`/friends/${id}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
 };

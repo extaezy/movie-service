@@ -964,7 +964,7 @@ async def test_rating_api_updates_and_deletes_one_rating(
 
 
 @pytest.mark.parametrize(
-    "method, payload", [("PUT", {"score": 9}), ("DELETE", None)]
+    "method, payload", [("GET", None), ("PUT", {"score": 9}), ("DELETE", None)]
 )
 async def test_rating_api_requires_authentication(
     client, database, records, method, payload
@@ -1009,6 +1009,11 @@ async def test_rating_api_keeps_users_ratings_independent(
     )
 
     assert first_rating.status_code == second_rating.status_code == 200
+    for headers, score in ((rating_headers, 8), (second_headers, 5)):
+        personal_rating = await client.get(endpoint, headers=headers)
+        assert personal_rating.status_code == 200
+        assert personal_rating.headers["Cache-Control"] == "no-store"
+        assert personal_rating.json() == {"movie_id": movie_id, "score": score}
     async with database.sessions() as session:
         ratings = (await session.scalars(select(Rating))).all()
         assert len(ratings) == 2
@@ -1030,6 +1035,11 @@ async def test_rating_api_keeps_users_ratings_independent(
     deleted = await client.delete(endpoint, headers=second_headers)
 
     assert deleted.status_code == 204
+    no_rating = await client.get(endpoint, headers=second_headers)
+    assert no_rating.status_code == 200
+    assert no_rating.json() == {"movie_id": movie_id, "score": None}
+    missing_movie = await client.get("/movies/2147483647/rating", headers=second_headers)
+    assert missing_movie.status_code == 404
     async with database.sessions() as session:
         ratings = (await session.scalars(select(Rating))).all()
         assert len(ratings) == 1
@@ -1137,6 +1147,66 @@ async def test_critic_source_consistency_and_unknown_author(database, records):
             session.add(CriticReview(**values, source_id=second_id))
 
 
+async def test_admin_can_manage_public_and_hidden_critic_reviews(
+    client, database, records, rating_headers
+):
+    user_id, movie_id = records
+    admin_endpoint = "/admin/critic-reviews"
+    public_endpoint = f"/movies/{movie_id}/critic-reviews"
+    assert (await client.get(admin_endpoint)).status_code == 401
+    assert (await client.get(admin_endpoint, headers=rating_headers)).status_code == 403
+
+    async with database.sessions() as session, session.begin():
+        user = await session.get(User, user_id)
+        user.role = "admin"
+        source = CriticSource(name="Disabled source", is_active=False)
+        session.add(source)
+        await session.flush()
+        hidden_review = CriticReview(
+            movie_id=movie_id,
+            source_id=source.id,
+            excerpt="Hidden excerpt",
+            external_url="https://example.com/hidden",
+            language="en",
+            moderation_status="pending",
+        )
+        session.add(hidden_review)
+
+    created = await client.post(
+        admin_endpoint,
+        headers=rating_headers,
+        json={
+            "movie_id": movie_id,
+            "source_name": "Review source",
+            "language": "ru",
+            "external_url": "https://example.com/published",
+            "excerpt": "Published excerpt",
+        },
+    )
+    assert created.status_code == 201
+    review_id = created.json()["id"]
+
+    listed = await client.get(
+        admin_endpoint, params={"movie_id": movie_id}, headers=rating_headers
+    )
+    assert listed.status_code == 200
+    assert listed.headers["Cache-Control"] == "no-store"
+    assert {review["id"] for review in listed.json()["results"]} == {
+        review_id,
+        hidden_review.id,
+    }
+    public = await client.get(public_endpoint)
+    assert [review["id"] for review in public.json()["results"]] == [review_id]
+
+    for identifier in (review_id, hidden_review.id):
+        deleted = await client.delete(
+            f"{admin_endpoint}/{identifier}", headers=rating_headers
+        )
+        assert deleted.status_code == 204
+    assert (await client.get(admin_endpoint, headers=rating_headers)).json()["results"] == []
+    assert (await client.get(public_endpoint)).json()["results"] == []
+
+
 async def test_missing_foreign_key_and_cascade_delete(database, records):
     user_id, movie_id = records
     async with database.sessions() as session:
@@ -1159,7 +1229,7 @@ async def test_tables_have_rls_and_root_is_available(client, database):
                 "WHERE n.nspname='movie_service' AND c.relkind='r' AND c.relrowsecurity"
             )
         )
-        assert count == 12
+        assert count == 13
     assert (await client.get("/")).status_code == 200
 
 
@@ -1980,25 +2050,44 @@ async def test_friend_can_read_private_watchlist_after_acceptance(
     )
     assert add_response.status_code == 201
 
-    low_id, high_id = sorted((owner_id, friend.id))
-    async with database.sessions() as session, session.begin():
-        friendship = Friendship(
-            user_low_id=low_id,
-            user_high_id=high_id,
-            requested_by_id=owner_id,
-            status="pending",
-        )
-        session.add(friendship)
+    preview = await client.get(f"/users/{owner_username}", headers=second_headers)
+    assert preview.json() == {"username": owner_username, "avatar_url": None}
+
+    status_endpoint = f"/friends/status/{owner_username}"
+    visitor_status = await client.get(status_endpoint)
+    assert visitor_status.status_code == 401
+    before_request = await client.get(status_endpoint, headers=second_headers)
+    assert before_request.json() == {"status": "none"}
+
+    request_endpoint = f"/friends/requests/by-username/{owner_username}"
+    request_response = await client.post(request_endpoint, headers=second_headers)
+    assert request_response.status_code == 201
+    assert request_response.content == b""
+    duplicate_response = await client.post(request_endpoint, headers=second_headers)
+    assert duplicate_response.status_code == 409
+    outgoing_status = await client.get(status_endpoint, headers=second_headers)
+    assert outgoing_status.json() == {"status": "outgoing"}
+    assert outgoing_status.headers["Cache-Control"] == "no-store"
+    incoming_status = await client.get(
+        f"/friends/status/{friend_username}", headers=rating_headers
+    )
+    assert incoming_status.json() == {"status": "incoming"}
 
     pending_response = await client.get(
         list_endpoint, params=list_params, headers=second_headers
     )
     assert pending_response.status_code == 404
 
-    async with database.sessions() as session, session.begin():
-        saved_friendship = await session.get(Friendship, friendship.id)
-        assert saved_friendship is not None
-        saved_friendship.status = "accepted"
+    incoming = await client.get("/friends/requests", headers=rating_headers)
+    assert incoming.status_code == 200
+    [friend_request] = incoming.json()["results"]
+    assert friend_request["sender"]["id"] == str(friend.id)
+    acceptance = await client.post(
+        f"/friends/requests/{friend_request['id']}/accept", headers=rating_headers
+    )
+    assert acceptance.status_code == 200
+    accepted_status = await client.get(status_endpoint, headers=second_headers)
+    assert accepted_status.json() == {"status": "accepted"}
 
     accepted_response = await client.get(
         list_endpoint, params=list_params, headers=second_headers
@@ -2008,3 +2097,10 @@ async def test_friend_can_read_private_watchlist_after_acceptance(
     assert accepted_data["total_results"] == 1
     assert len(accepted_data["results"]) == 1
     assert accepted_data["results"][0]["id"] == movie_id
+
+    removed = await client.delete(f"/friends/{owner_id}", headers=second_headers)
+    assert removed.status_code == 204
+    removed_status = await client.get(status_endpoint, headers=second_headers)
+    assert removed_status.json() == {"status": "none"}
+    revoked = await client.get(list_endpoint, params=list_params, headers=second_headers)
+    assert revoked.status_code == 404

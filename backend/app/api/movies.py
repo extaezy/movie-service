@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from pydantic import StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_user
@@ -18,14 +19,27 @@ from app.repositories.movie_repository import (
     list_movies,
     save_movie,
 )
-from app.repositories.rating_repository import delete_rating, upsert_rating
-from app.schemas.movies import MovieDetailResponse, MoviePage, MovieSort
-from app.schemas.ratings import RatingResponse, RatingUpdate
+from app.repositories.rating_repository import (
+    delete_rating,
+    get_rating_score,
+    upsert_rating,
+)
+from app.schemas.movies import (
+    MovieDetailResponse,
+    MoviePage,
+    MovieSort,
+    SimilarMoviesResponse,
+)
+from app.schemas.ratings import PersonalRatingResponse, RatingResponse, RatingUpdate
+from app.services.similar_movie_service import get_similar_movies
 
 router = APIRouter(prefix="/movies", tags=["movies"])
 MovieId = Annotated[int, Path(ge=1, le=2147483647)]
 DatabaseSession = Annotated[AsyncSession, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+MovieSearchQuery = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
 
 
 @router.get("", response_model=MoviePage)
@@ -56,11 +70,9 @@ async def discover_movies(
 
 @router.get("/search", response_model=TMDBSearchResult, response_model_by_alias=False)
 async def search_movies(
-    q: Annotated[str, Query(min_length=1, max_length=200)],
+    q: Annotated[MovieSearchQuery, Query()],
     page: Annotated[int, Query(ge=1, le=TMDB_MAX_PAGE)] = 1,
 ):
-    if not q.strip():
-        raise HTTPException(422, "Название фильма не должно быть пустым")
     async with open_tmdb_client() as client:
         return await client.search_movies(q, page)
 
@@ -83,6 +95,37 @@ async def get_movie(movie_id: MovieId, session: DatabaseSession):
     if movie is None:
         raise HTTPException(404, "Фильм не найден")
     return movie
+
+
+@router.get(
+    "/{movie_id}/similar",
+    response_model=SimilarMoviesResponse,
+    response_model_by_alias=False,
+)
+async def similar_movies(
+    movie_id: MovieId, session: DatabaseSession, response: Response
+) -> SimilarMoviesResponse:
+    movie = await session.get(Movie, movie_id)
+    if movie is None:
+        raise HTTPException(404, "Фильм не найден")
+    tmdb_id = movie.tmdb_id
+    await session.rollback()
+    async with open_tmdb_client() as client:
+        recommendations = await get_similar_movies(client, tmdb_id)
+    response.headers["Cache-Control"] = "no-store"
+    return recommendations
+
+
+@router.get("/{movie_id}/rating", response_model=PersonalRatingResponse)
+async def get_movie_rating(
+    movie_id: MovieId, user: CurrentUser, session: DatabaseSession, response: Response
+) -> PersonalRatingResponse:
+    headers = {"Cache-Control": "no-store"}
+    if await session.get(Movie, movie_id) is None:
+        raise HTTPException(404, "Фильм не найден", headers=headers)
+    score = await get_rating_score(session, user.id, movie_id)
+    response.headers.update(headers)
+    return PersonalRatingResponse(movie_id=movie_id, score=score)
 
 
 @router.put("/{movie_id}/rating", response_model=RatingResponse)

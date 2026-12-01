@@ -1,45 +1,75 @@
-import { apiClient } from './client';
-import type { User, Movie, Review } from '../types';
+import { httpClient } from './httpClient';
 
-export interface RatedMovie {
-  movie: Movie;
-  rating: number;
+interface ProfilePreview {
+  username: string;
+  avatar_url: string | null;
 }
 
-export interface UserReviewItem extends Review {
-  movie: {
-    id: string;
-    title: string;
-  };
+export interface FullProfile extends ProfilePreview {
+  id: string;
+  display_name: string | null;
+  bio: string | null;
+  is_private: boolean;
 }
 
-export interface UserProfile extends User {
-  is_friend?: boolean;
-  pending_request?: boolean;
-  lists?: {
-    watchlist: Movie[];
-    watched: Movie[];
-    favorite: Movie[];
-  };
-  ratings?: RatedMovie[];
-  reviews?: UserReviewItem[];
+export type UserProfile = ProfilePreview | FullProfile;
+
+type ProfileChanges = Partial<Pick<FullProfile, 'display_name' | 'bio' | 'avatar_url' | 'is_private'>>;
+
+export interface ProfileRating {
+  movie_id: number;
+  score: number;
+  created_at: string;
+  updated_at: string;
 }
 
-export const getUserProfileApi = async (username: string): Promise<UserProfile> => {
-  const response = await apiClient.get<UserProfile>(`/users/${username}`);
-  return response.data;
+export interface ProfileReview {
+  id: number;
+  movie_id: number;
+  text: string;
+  contains_spoilers: boolean;
+  created_at: string;
+  author_username: string;
+}
+
+interface ProfilePage<Result> {
+  page: number;
+  page_size: number;
+  total_results: number;
+  total_pages: number;
+  results: Result[];
+}
+
+export const getUserProfileApi = async (username: string, token: string | null, signal: AbortSignal) => {
+  const { data } = await httpClient.get<UserProfile>(`/users/${encodeURIComponent(username)}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    signal,
+  });
+  return data;
 };
 
-export const updateProfileApi = async (data: {
-  display_name?: string;
-  bio?: string;
-  avatar_url?: string;
-  is_private?: boolean;
-}): Promise<User> => {
-  const response = await apiClient.put<User>('/users/me', data);
-  return response.data;
+export const updateProfileApi = async (changes: ProfileChanges, token: string, signal: AbortSignal) => {
+  const { data } = await httpClient.patch<FullProfile>('/users/me/profile', changes, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  return data;
 };
 
-export const sendFriendRequestApi = async (username: string): Promise<void> => {
-  await apiClient.post(`/friends/request`, { username });
+export const getProfileRatingsApi = async (username: string, page: number, token: string | null, signal: AbortSignal) => {
+  const { data } = await httpClient.get<ProfilePage<ProfileRating>>(`/users/${encodeURIComponent(username)}/ratings`, {
+    params: { page },
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    signal,
+  });
+  return data;
+};
+
+export const getProfileReviewsApi = async (username: string, page: number, token: string | null, signal: AbortSignal) => {
+  const { data } = await httpClient.get<ProfilePage<ProfileReview>>(`/users/${encodeURIComponent(username)}/reviews`, {
+    params: { page },
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    signal,
+  });
+  return data;
 };

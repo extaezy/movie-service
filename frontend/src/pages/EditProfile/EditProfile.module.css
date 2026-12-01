@@ -65,6 +65,15 @@
   gap: 12px;
   margin-top: 8px;
 }
+.error {
+  color: #fca5a5;
+  margin: 0;
+}
+.saveBtn:disabled,
+.cancelBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .saveBtn {
   flex: 1;
   background-color: #7c3aed;

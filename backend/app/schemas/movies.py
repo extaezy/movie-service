@@ -3,7 +3,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-MovieSort = Literal["release_date_asc", "release_date_desc"]
+from app.integrations.tmdb import TMDBMovie
+
+MovieSort = Literal[
+    "release_date_asc", "release_date_desc", "rating_asc", "rating_desc"
+]
 
 
 class GenreResponse(BaseModel):
@@ -43,3 +47,7 @@ class MoviePage(BaseModel):
     total_results: int
     total_pages: int
     results: list[MovieResponse]
+
+
+class SimilarMoviesResponse(BaseModel):
+    results: list[TMDBMovie]

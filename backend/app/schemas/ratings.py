@@ -10,3 +10,8 @@ class RatingUpdate(BaseModel):
 class RatingResponse(BaseModel):
     movie_id: int
     score: int
+
+
+class PersonalRatingResponse(BaseModel):
+    movie_id: int
+    score: int | None

@@ -75,6 +75,10 @@ class User(Base):
             "(refresh_token_hash IS NULL) = (refresh_token_expires_at IS NULL)",
             name="refresh_token_pair",
         ),
+        CheckConstraint(
+            "(auth_session_id IS NULL) = (refresh_token_hash IS NULL)",
+            name="auth_session_fields",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -88,6 +92,7 @@ class User(Base):
     hashed_password: Mapped[str] = mapped_column("password_hash", Text)
     role: Mapped[str] = mapped_column(String(20), server_default="user")
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=sql_text("true"))
+    auth_session_id: Mapped[UUID | None] = mapped_column(Uuid)
     refresh_token_hash: Mapped[str | None] = mapped_column(
         String(64), unique=True, index=True
     )

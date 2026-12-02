@@ -29,7 +29,16 @@ def auth_api(monkeypatch, token_context, auth_password_hash):
         hashed_password=auth_password_hash,
         role="user",
         is_active=True,
+        auth_session_id=token_context.session_id,
     )
+
+    async def execute_update(statement):
+        values = statement.compile().params
+        for field in ("auth_session_id", "refresh_token_hash", "refresh_token_expires_at"):
+            if field in values:
+                setattr(user, field, values[field])
+
+    session.execute.side_effect = execute_update
     get_by_username = AsyncMock(return_value=user)
     get_by_email = AsyncMock(return_value=user)
     get_by_id = AsyncMock(return_value=user)

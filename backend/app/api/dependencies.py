@@ -1,5 +1,4 @@
 from typing import Annotated
-from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -26,11 +25,11 @@ async def get_current_user(
     if credentials is None:
         raise unauthorized
     try:
-        user_id = UUID(decode_access_token(credentials.credentials))
+        user_id, session_id = decode_access_token(credentials.credentials)
     except (InvalidTokenError, ValueError) as exc:
         raise unauthorized from exc
     user = await get_user_by_id(session, user_id)
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or user.auth_session_id != session_id:
         raise unauthorized
     return user
 

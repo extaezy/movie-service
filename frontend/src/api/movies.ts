@@ -24,7 +24,7 @@ interface TmdbMoviePage {
   results: TmdbMovie[];
 }
 
-type LocalMovieSort = 'release_date_asc' | 'release_date_desc' | 'rating_asc' | 'rating_desc';
+type LocalMovieSort = 'rating_desc';
 
 export type TmdbSort = 'popularity_desc' | LocalMovieSort;
 
@@ -41,6 +41,8 @@ interface LocalMoviePage extends Omit<TmdbMoviePage, 'results'> {
 
 interface LocalCatalogParams {
   page: number;
+  q?: string;
+  genre_id?: number;
   year?: number;
   sort: LocalMovieSort;
 }
@@ -57,6 +59,11 @@ export const getLocalMoviesApi = async (
   signal: AbortSignal,
 ): Promise<LocalMoviePage> => {
   const { data } = await httpClient.get<LocalMoviePage>('/movies', { params, signal });
+  return data;
+};
+
+export const getLocalGenresApi = async (signal: AbortSignal): Promise<(TmdbGenre & { id: number })[]> => {
+  const { data } = await httpClient.get<(TmdbGenre & { id: number })[]>('/movies/genres', { signal });
   return data;
 };
 

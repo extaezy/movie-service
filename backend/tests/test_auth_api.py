@@ -27,6 +27,7 @@ def auth_api(monkeypatch, token_context, auth_password_hash):
         username="student_1",
         email="student@example.com",
         hashed_password=auth_password_hash,
+        role="user",
         is_active=True,
     )
     get_by_username = AsyncMock(return_value=user)
@@ -102,6 +103,7 @@ async def test_login_issues_usable_token_without_sensitive_fields(
         "id": str(auth_api.user.id),
         "username": auth_api.user.username,
         "email": auth_api.user.email,
+        "role": "user",
     }
     auth_api.get_by_id.assert_awaited_once_with(auth_api.session, auth_api.user.id)
 

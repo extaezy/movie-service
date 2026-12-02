@@ -2,6 +2,7 @@ export interface CurrentUser {
   id: string;
   username: string;
   email: string;
+  role: 'user' | 'admin';
 }
 
 export interface User extends CurrentUser {

@@ -1,10 +1,19 @@
+from datetime import UTC, datetime
+
 from fastapi import HTTPException, status
 from pydantic import EmailStr, TypeAdapter, ValidationError
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.core.security import hash_password, verify_password
-from app.core.tokens import create_access_token
+from app.core.tokens import (
+    REFRESH_TOKEN_LIFETIME,
+    create_access_token,
+    create_refresh_token,
+    hash_refresh_token,
+)
+from app.db.models import User
 from app.repositories.user_repository import (
     UserAlreadyExistsError,
     create_user,
@@ -54,7 +63,39 @@ async def authenticate_user(user: UserLogin, session: AsyncSession):
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    return {
-        "access_token": create_access_token(str(existing_user.id)),
-        "token_type": "bearer",
-    }
+    refresh_token = create_refresh_token()
+    await session.execute(
+        update(User)
+        .where(User.id == existing_user.id)
+        .values(
+            refresh_token_hash=hash_refresh_token(refresh_token),
+            refresh_token_expires_at=datetime.now(UTC) + REFRESH_TOKEN_LIFETIME,
+        )
+    )
+    await session.commit()
+    return create_access_token(str(existing_user.id)), refresh_token
+
+
+async def refresh_access_token(token: str | None, session: AsyncSession) -> str:
+    if not token or len(token) != 43:
+        raise HTTPException(status_code=401, detail="Необходимо войти в аккаунт")
+    user_id = await session.scalar(
+        select(User.id).where(
+            User.refresh_token_hash == hash_refresh_token(token),
+            User.refresh_token_expires_at > datetime.now(UTC),
+            User.is_active.is_(True),
+        )
+    )
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="Необходимо войти в аккаунт")
+    return create_access_token(str(user_id))
+
+
+async def revoke_refresh_token(token: str | None, session: AsyncSession) -> None:
+    if token and len(token) == 43:
+        await session.execute(
+            update(User)
+            .where(User.refresh_token_hash == hash_refresh_token(token))
+            .values(refresh_token_hash=None, refresh_token_expires_at=None)
+        )
+        await session.commit()

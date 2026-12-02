@@ -3,19 +3,23 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useToast } from '../../context/ToastContext';
 import { getApiErrorMessage } from '../../api/errors';
-import { getUserProfileApi, updateProfileApi } from '../../api/profile';
+import { getUserProfileApi, updateProfileApi, uploadAvatarApi } from '../../api/profile';
 import type { FullProfile } from '../../api/profile';
 import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { Spinner } from '../../components/Spinner/Spinner';
 import styles from './EditProfile.module.css';
+import { Avatar } from '../../components/Avatar/Avatar';
 
 function ProfileForm({ profile, token }: { profile: FullProfile; token: string }) {
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const { updateUserProfile } = useAuth();
 
   const [displayName, setDisplayName] = useState(profile.display_name ?? '');
   const [bio, setBio] = useState(profile.bio ?? '');
-  const [avatarUrl, setAvatarUrl] = useState(profile.avatar_url ?? '');
+  const [savedProfile, setSavedProfile] = useState(profile);
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState<string>();
   const [isPrivate, setIsPrivate] = useState(profile.is_private);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -23,13 +27,18 @@ function ProfileForm({ profile, token }: { profile: FullProfile; token: string }
   const profilePath = `/profile/${encodeURIComponent(profile.username)}`;
 
   useEffect(() => () => pendingSave.current?.abort(), []);
+  useEffect(() => {
+    if (!avatarFile) { setAvatarPreview(undefined); return; }
+    const url = URL.createObjectURL(avatarFile);
+    setAvatarPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [avatarFile]);
 
   const changes: Parameters<typeof updateProfileApi>[0] = {};
-  if (displayName !== (profile.display_name ?? '')) changes.display_name = displayName || null;
-  if (bio !== (profile.bio ?? '')) changes.bio = bio || null;
-  if (avatarUrl.trim() !== (profile.avatar_url ?? '')) changes.avatar_url = avatarUrl.trim() || null;
-  if (isPrivate !== profile.is_private) changes.is_private = isPrivate;
-  const hasChanges = Object.keys(changes).length > 0;
+  if (displayName !== (savedProfile.display_name ?? '')) changes.display_name = displayName || null;
+  if (bio !== (savedProfile.bio ?? '')) changes.bio = bio || null;
+  if (isPrivate !== savedProfile.is_private) changes.is_private = isPrivate;
+  const hasChanges = Object.keys(changes).length > 0 || avatarFile !== null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,13 +47,30 @@ function ProfileForm({ profile, token }: { profile: FullProfile; token: string }
     pendingSave.current = controller;
     setLoading(true);
     setError('');
+    let fieldsSaved = false;
     try {
-      await updateProfileApi(changes, token, controller.signal);
+      if (Object.keys(changes).length > 0) {
+        const updated = await updateProfileApi(changes, token, controller.signal);
+        if (controller.signal.aborted) return;
+        setSavedProfile(updated);
+        updateUserProfile(updated);
+        fieldsSaved = true;
+      }
+      if (avatarFile) {
+        const updated = await uploadAvatarApi(avatarFile, token, controller.signal);
+        if (controller.signal.aborted) return;
+        setSavedProfile(updated);
+        updateUserProfile(updated);
+        setAvatarFile(null);
+      }
       if (controller.signal.aborted) return;
       showToast('Профиль обновлён');
       navigate(profilePath);
     } catch (err) {
-      if (!controller.signal.aborted) setError(getApiErrorMessage(err, 'Не удалось обновить профиль.'));
+      if (!controller.signal.aborted) {
+        const message = getApiErrorMessage(err, 'Не удалось завершить сохранение. Повторите запрос.');
+        setError(fieldsSaved ? `Поля профиля сохранены. Фотография не загружена: ${message}` : message);
+      }
     } finally {
       pendingSave.current = null;
       if (!controller.signal.aborted) setLoading(false);
@@ -83,17 +109,28 @@ function ProfileForm({ profile, token }: { profile: FullProfile; token: string }
             />
           </div>
           <div className={styles.field}>
-            <label htmlFor="profile-avatar" className={styles.label}>URL аватара</label>
+            <label htmlFor="profile-avatar" className={styles.label}>Фотография профиля</label>
+            <Avatar src={avatarPreview ?? savedProfile.avatar_url} name={profile.username} size={96} />
             <input
               id="profile-avatar"
-              type="url"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
               className={styles.input}
-              value={avatarUrl}
-              onChange={(e) => setAvatarUrl(e.target.value)}
-              placeholder="https://example.com/avatar.jpg"
-              maxLength={2083}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+                  setError('Выберите JPEG, PNG или WebP размером до 5 МБ.');
+                  setAvatarFile(null);
+                  e.target.value = '';
+                  return;
+                }
+                setError('');
+                setAvatarFile(file);
+              }}
               disabled={loading}
             />
+            <span className={styles.label}>JPEG, PNG или WebP, до 5 МБ</span>
           </div>
           <div className={styles.checkboxField}>
             <label className={styles.checkboxLabel}>
@@ -156,5 +193,5 @@ export function EditProfile() {
   const { user, accessToken } = useAuth();
 
   if (!user || !accessToken) return <ErrorState message="Войдите, чтобы редактировать профиль." />;
-  return <EditProfileView key={accessToken} username={user.username} token={accessToken} />;
+  return <EditProfileView key={user.id} username={user.username} token={accessToken} />;
 }

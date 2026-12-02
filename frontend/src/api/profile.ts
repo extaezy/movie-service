@@ -56,6 +56,16 @@ export const updateProfileApi = async (changes: ProfileChanges, token: string, s
   return data;
 };
 
+export const uploadAvatarApi = async (file: File, token: string, signal: AbortSignal) => {
+  const form = new FormData();
+  form.append('file', file);
+  const { data } = await httpClient.post<FullProfile>('/users/me/avatar', form, {
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'multipart/form-data' },
+    signal,
+  });
+  return data;
+};
+
 export const getProfileRatingsApi = async (username: string, page: number, token: string | null, signal: AbortSignal) => {
   const { data } = await httpClient.get<ProfilePage<ProfileRating>>(`/users/${encodeURIComponent(username)}/ratings`, {
     params: { page },

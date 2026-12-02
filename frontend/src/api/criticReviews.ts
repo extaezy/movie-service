@@ -62,24 +62,3 @@ export const deleteCriticReviewApi = async (id: number, token: string, signal: A
     signal,
   });
 };
-
-export interface NytCriticReviewImport {
-  source: 'nyt';
-  imported: number;
-  results: {
-    movie_id: number;
-    fetched: number;
-    imported: number;
-    skipped_existing: number;
-    skipped_unmatched: number;
-  }[];
-}
-
-export const importNytCriticReviewsApi = async (movieIds: number[], token: string, signal: AbortSignal) => {
-  const { data } = await httpClient.post<NytCriticReviewImport>(
-    '/admin/critic-reviews/import',
-    { movie_ids: movieIds },
-    { headers: { Authorization: `Bearer ${token}` }, signal, timeout: 120_000 },
-  );
-  return data;
-};

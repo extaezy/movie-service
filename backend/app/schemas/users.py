@@ -48,6 +48,14 @@ class PublicProfileResponse(BaseModel):
     avatar_url: str | None
 
 
+class UserSearchPage(BaseModel):
+    page: int
+    page_size: int
+    total_results: int
+    total_pages: int
+    results: list[PublicProfileResponse]
+
+
 class ProfileResponse(PublicProfileResponse):
     id: UUID
     display_name: str | None

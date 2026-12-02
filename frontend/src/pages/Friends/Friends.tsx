@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { decideFriendRequestApi, getFriendsApi, getIncomingRequestsApi, removeFriendApi } from '../../api/friends';
+import { decideFriendRequestApi, getFriendsApi, getIncomingRequestsApi, removeFriendApi, searchUsersApi } from '../../api/friends';
 import type { FriendUser } from '../../api/friends';
 import { getApiErrorMessage } from '../../api/errors';
 import { Spinner } from '../../components/Spinner/Spinner';
@@ -9,15 +10,103 @@ import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import styles from './Friends.module.css';
+import { Avatar } from '../../components/Avatar/Avatar';
 
-type FriendsTab = 'friends' | 'requests';
+type FriendsTab = 'friends' | 'requests' | 'search';
 
-function FriendLink({ user }: { user: FriendUser }) {
+function FriendLink({ user }: { user: Pick<FriendUser, 'username' | 'avatar_url'> }) {
   return (
     <Link className={styles.userInfo} to={`/profile/${encodeURIComponent(user.username)}`}>
-      {user.avatar_url ? <img className={styles.avatar} src={user.avatar_url} alt="" /> : <span className={styles.avatar} />}
+      <Avatar src={user.avatar_url} name={user.username} className={styles.avatar} size={44} />
       <span className={styles.displayName}>@{user.username}</span>
     </Link>
+  );
+}
+
+function UserSearch({ token }: { token: string }) {
+  const [input, setInput] = useState('');
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof searchUsersApi>> | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!query) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    searchUsersApi(query, page, token, controller.signal).then(
+      (data) => {
+        if (controller.signal.aborted) return;
+        if (page > Math.max(1, data.total_pages)) {
+          setPage(Math.max(1, data.total_pages));
+          return;
+        }
+        setResult(data);
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) setError(getApiErrorMessage(error, 'Не удалось найти пользователей.'));
+      },
+    ).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [query, page, token, attempt]);
+
+  const search = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const value = input.trim().replace(/^@/, '').trim();
+    setInput(value);
+    setQuery(value);
+    setPage(1);
+    setResult(null);
+    setError('');
+    setLoading(Boolean(value));
+    setAttempt((previous) => previous + 1);
+  };
+
+  return (
+    <section className={styles.searchSection} aria-label="Поиск пользователей">
+      <form className={styles.searchForm} onSubmit={search}>
+        <input
+          type="search"
+          aria-label="Поиск по нику"
+          placeholder="Ник пользователя или его часть"
+          className={styles.searchInput}
+          maxLength={input.startsWith('@') ? 21 : 20}
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+        />
+        <button type="submit" className={styles.primaryBtn} disabled={loading}>Найти</button>
+      </form>
+      {!query ? (
+        <EmptyState message="Введите ник, чтобы найти пользователя и открыть его профиль" />
+      ) : loading ? (
+        <Spinner />
+      ) : error ? (
+        <ErrorState message={error} onRetry={() => setAttempt((previous) => previous + 1)} />
+      ) : !result?.results.length ? (
+        <EmptyState message="Пользователи не найдены" />
+      ) : (
+        <>
+          <div className={styles.list}>
+            {result.results.map((user) => (
+              <div key={user.username} className={styles.userCard}>
+                <FriendLink user={user} />
+                <Link className={styles.outlineBtn} to={`/profile/${encodeURIComponent(user.username)}`}>Открыть профиль</Link>
+              </div>
+            ))}
+          </div>
+          {result.total_pages > 1 && (
+            <nav className={styles.pagination} aria-label="Страницы поиска пользователей">
+              <button type="button" className={styles.outlineBtn} disabled={page === 1} onClick={() => setPage(page - 1)}>Назад</button>
+              <span>{page} из {result.total_pages}</span>
+              <button type="button" className={styles.outlineBtn} disabled={page >= result.total_pages} onClick={() => setPage(page + 1)}>Далее</button>
+            </nav>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -36,6 +125,7 @@ function FriendsView({ token }: { token: string }) {
 
   useEffect(() => () => mutation.current?.abort(), []);
   useEffect(() => {
+    if (activeTab === 'search') return;
     const controller = new AbortController();
     const { signal } = controller;
     Promise.all([
@@ -126,10 +216,21 @@ function FriendsView({ token }: { token: string }) {
         >
           Входящие заявки{requests && ` (${requests.total_results})`}
         </button>
+        <button
+          type="button"
+          className={`${styles.tabBtn} ${activeTab === 'search' ? styles.activeTab : ''}`}
+          aria-pressed={activeTab === 'search'}
+          disabled={pending}
+          onClick={() => selectTab('search')}
+        >
+          Найти друзей
+        </button>
       </div>
 
       {actionError && <p role="alert" className={styles.error}>{actionError}</p>}
-      {loading ? (
+      {activeTab === 'search' ? (
+        <UserSearch token={token} />
+      ) : loading ? (
         <Spinner />
       ) : error ? (
         <ErrorState message={error} onRetry={reload} />
@@ -171,7 +272,7 @@ function FriendsView({ token }: { token: string }) {
           ))}
         </div>
       )}
-      {!loading && !error && totalPages > 1 && (
+      {activeTab !== 'search' && !loading && !error && totalPages > 1 && (
         <nav className={styles.pagination} aria-label="Страницы списка">
           <button type="button" className={styles.outlineBtn} disabled={pending || page === 1} onClick={() => changePage(page - 1)}>Назад</button>
           <span>{page} из {totalPages}</span>

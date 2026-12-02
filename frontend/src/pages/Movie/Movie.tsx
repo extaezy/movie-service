@@ -1,6 +1,6 @@
 import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { isAxiosError } from 'axios';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom';
 import { Spinner } from '../../components/Spinner/Spinner';
 import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { MovieCard } from '../../components/MovieCard/MovieCard';
@@ -33,6 +33,10 @@ interface MoviePageProps {
   source?: 'catalog' | 'tmdb' | 'demo';
 }
 
+interface MoviePageNavigationState {
+  openedMovie?: MovieDetail;
+}
+
 type SavedReview = NonNullable<MovieDetail['user_review']>;
 type ReviewAction = 'save' | 'delete';
 type PersonalRating = { movieId: string; token: string } & ({ score: number | null } | { error: string });
@@ -44,6 +48,11 @@ const ratingFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }
 export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const openedMovie = navigationType === 'REPLACE'
+    ? (location.state as MoviePageNavigationState | null)?.openedMovie
+    : undefined;
   const isDemo = source === 'demo';
   const [movie, setMovie] = useState<MovieDetail | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -111,12 +120,19 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
 
     if (source === 'tmdb') {
       openTmdbMovieApi(id, signal)
-        .then((movieId) => {
-          if (!signal.aborted) navigate(`/movies/${movieId}`, { replace: true });
+        .then((data) => {
+          if (!signal.aborted) {
+            setAttempt(0);
+            navigate(`/movies/${data.id}`, { replace: true, state: { openedMovie: data } });
+          }
         })
         .catch(handleError);
     } else {
-      const request = isDemo ? getDemoMovieDetailApi(id, signal) : getMovieDetailApi(id, signal);
+      const request = isDemo
+        ? getDemoMovieDetailApi(id, signal)
+        : attempt === 0 && openedMovie?.id === String(Number(id))
+          ? Promise.resolve(openedMovie)
+          : getMovieDetailApi(id, signal);
       request.then((data) => {
         if (signal.aborted) return;
         setMovie(data);
@@ -130,7 +146,7 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
       reviewSubmission.current?.abort();
       reviewSubmission.current = null;
     };
-  }, [id, source, isDemo, navigate, attempt]);
+  }, [id, source, isDemo, navigate, attempt, openedMovie]);
 
   const recommendationMovieId = source === 'catalog' && recommendationsOpened ? movie?.id : undefined;
 
@@ -413,18 +429,7 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
               </div>
               <div className={styles.genres}>
                 {genres.map(({ id: genreId, name }) => (
-                  user && genreId !== undefined ? (
-                    <Link
-                      key={genreId}
-                      className={styles.genreTag}
-                      to={`/lists/watched?${new URLSearchParams({ genre_id: String(genreId), genre_name: name })}`}
-                      title={`Просмотренные фильмы жанра «${name}»`}
-                    >
-                      {name}
-                    </Link>
-                  ) : (
-                    <span key={genreId ?? name} className={styles.genreTag}>{name}</span>
-                  )
+                  <span key={genreId ?? name} className={styles.genreTag}>{name}</span>
                 ))}
               </div>
               <p className={styles.description}>{movie.description || 'Описание отсутствует.'}</p>

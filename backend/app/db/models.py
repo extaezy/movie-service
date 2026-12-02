@@ -71,6 +71,10 @@ class User(Base):
             "username ~ '^[a-zA-Z0-9]+(_[a-zA-Z0-9]+)*$'", name="username_format"
         ),
         CheckConstraint("role IN ('user', 'admin')", name="role_values"),
+        CheckConstraint(
+            "(refresh_token_hash IS NULL) = (refresh_token_expires_at IS NULL)",
+            name="refresh_token_pair",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -84,6 +88,12 @@ class User(Base):
     hashed_password: Mapped[str] = mapped_column("password_hash", Text)
     role: Mapped[str] = mapped_column(String(20), server_default="user")
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=sql_text("true"))
+    refresh_token_hash: Mapped[str | None] = mapped_column(
+        String(64), unique=True, index=True
+    )
+    refresh_token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -156,6 +166,7 @@ class Movie(Base):
     poster_path: Mapped[str | None] = mapped_column(Text)
     runtime: Mapped[int | None] = mapped_column(Integer)
     original_language: Mapped[str | None] = mapped_column(String(10))
+    nyt_scanned: Mapped[bool] = mapped_column(Boolean, server_default=sql_text("false"))
     tmdb_vote_average: Mapped[Decimal | None] = mapped_column(Numeric(5, 3))
     tmdb_vote_count: Mapped[int | None] = mapped_column(Integer)
     tmdb_rating_updated_at: Mapped[datetime | None] = mapped_column(

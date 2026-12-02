@@ -76,18 +76,21 @@ async def get_user_movie_list(
     response: Response,
     page: Annotated[int, Query(ge=1, le=2147483647)] = 1,
     q: Annotated[
-        MovieTitleSearch | None, Query(description="Часть названия для списка watched")
+        MovieTitleSearch | None,
+        Query(description="Часть названия для списков watched и watchlist"),
     ] = None,
     genre_id: Annotated[
         int | None,
         Query(
-            ge=1, le=2147483647, description="Внутренний ID жанра для списка watched"
+            ge=1,
+            le=2147483647,
+            description="Внутренний ID жанра для списков watched и watchlist",
         ),
     ] = None,
 ) -> MovieListPage:
-    if list_type != "watched" and (q or genre_id is not None):
+    if list_type == "favorite" and (q or genre_id is not None):
         raise HTTPException(
-            422, "Поиск и фильтр по жанру доступны только для списка watched"
+            422, "Поиск и фильтр по жанру доступны для списков watched и watchlist"
         )
     movie_page = await get_visible_movie_list(
         session,

@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { MovieCard } from '../../components/MovieCard/MovieCard';
 import { Spinner } from '../../components/Spinner/Spinner';
 import { EmptyState } from '../../components/EmptyState/EmptyState';
@@ -7,11 +7,13 @@ import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { getApiErrorMessage } from '../../api/errors';
 import { addMovieListEntryApi, getMovieListApi, removeMovieListEntryApi } from '../../api/lists';
 import { openTmdbMovieApi } from '../../api/movieDetail';
-import { getDiscoverMoviesApi, getLocalMoviesApi, getTmdbPosterUrl, searchMoviesApi } from '../../api/movies';
+import { getDiscoverMoviesApi, getLocalGenresApi, getLocalMoviesApi, getTmdbPosterUrl, searchMoviesApi } from '../../api/movies';
 import type { TmdbGenre, TmdbMovie, TmdbSort } from '../../api/movies';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import styles from './Catalog.module.css';
+import { Pagination } from '../../components/Pagination/Pagination';
+import { useCatalogScrollRestoration } from './useCatalogScrollRestoration';
 
 // Загрузка жанров при монтировании
 // если жанры не загрузились, не критично для каталога
@@ -37,7 +39,11 @@ const tmdbGenres: TmdbGenre[] = [
   { tmdb_id: 14, name: 'Фэнтези' },
 ];
 
-type CatalogMovie = Pick<TmdbMovie, 'tmdb_id' | 'title' | 'release_date' | 'poster_path'> & { id?: number };
+type CatalogMovie = Pick<TmdbMovie, 'tmdb_id' | 'title' | 'release_date' | 'poster_path'> & {
+  id?: number;
+  genres?: { id: number; tmdb_id: number; name: string }[];
+  genre_ids?: number[];
+};
 const quickLists = ['watchlist', 'favorite'] as const;
 type QuickList = typeof quickLists[number];
 
@@ -55,10 +61,26 @@ async function loadListMembership(username: string, list: QuickList, token: stri
 }
 
 const CatalogResults = ({ local }: { local: boolean }) => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const queryKey = searchParams.toString();
+  const [loadedQuery, setLoadedQuery] = useState<string | null>(null);
   const [movies, setMovies] = useState<CatalogMovie[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState('');
   const [catalogAttempt, setCatalogAttempt] = useState(0);
+  const [localGenres, setLocalGenres] = useState<Awaited<ReturnType<typeof getLocalGenresApi>>>([]);
+  const [genreError, setGenreError] = useState('');
+  useEffect(() => {
+    if (!local) return;
+    const controller = new AbortController();
+    setGenreError('');
+    getLocalGenresApi(controller.signal).then(
+      (data) => { if (!controller.signal.aborted) setLocalGenres(data); },
+      (error) => { if (!controller.signal.aborted) setGenreError(getApiErrorMessage(error, 'Не удалось загрузить жанры.')); },
+    );
+    return () => controller.abort();
+  }, [local, catalogAttempt]);
   const { user, accessToken } = useAuth();
   const { showToast } = useToast();
   const username = user?.username;
@@ -101,7 +123,8 @@ const CatalogResults = ({ local }: { local: boolean }) => {
     pendingActions.current.add(movie.tmdb_id);
     setPendingMovies((previous) => [...previous, movie.tmdb_id]);
     try {
-      const movieId = existingId ?? movie.id ?? await openTmdbMovieApi(String(movie.tmdb_id), signal);
+      const movieId = existingId ?? movie.id
+        ?? Number((await openTmdbMovieApi(String(movie.tmdb_id), signal)).id);
       if (existingId !== undefined) {
         await removeMovieListEntryApi(movieId, list, accessToken, signal);
       } else {
@@ -127,17 +150,40 @@ const CatalogResults = ({ local }: { local: boolean }) => {
   };
 
   // Фильтры и поиск
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
-  const [selectedGenre, setSelectedGenre] = useState<string>('');
-  const [yearFilter, setYearFilter] = useState<string>('');
-  const [sort, setSort] = useState<TmdbSort>(local ? 'release_date_desc' : 'popularity_desc');
+  const debouncedSearch = (searchParams.get('q') ?? '').trim();
+  const [searchQuery, setSearchQuery] = useState(debouncedSearch);
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const genreParam = local ? 'genre_id' : 'tmdb_genre_id';
+  const rawGenre = searchParams.get(genreParam) ?? '';
+  const selectedGenre = /^\d+$/.test(rawGenre) && Number(rawGenre) >= 1 && Number(rawGenre) <= 2147483647 ? rawGenre : '';
+  const yearFilter = searchParams.get('year') ?? '';
+  const sort: TmdbSort = local || searchParams.get('sort') === 'rating_desc' ? 'rating_desc' : 'popularity_desc';
+  const updateParams = useCallback((changes: Record<string, string>, replace = false) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      for (const [name, value] of Object.entries(changes)) {
+        if (value) next.set(name, value);
+        else next.delete(name);
+      }
+      return next;
+    }, { replace });
+  }, [setSearchParams]);
 
   // Пагинация
-  const [page, setPage] = useState<number>(1);
+  const rawPage = searchParams.get('page');
+  const validPage = rawPage !== null && /^\d+$/.test(rawPage) && Number(rawPage) >= 1 && Number(rawPage) <= (local ? 2147483647 : 500);
+  const page = validPage ? Number(rawPage) : 1;
+  const setPage = useCallback((number: number, replace = false) => {
+    updateParams({ page: number === 1 ? '' : String(number) }, replace);
+  }, [updateParams]);
   const [totalPages, setTotalPages] = useState<number>(1);
+  useCatalogScrollRestoration(!loading && loadedQuery === queryKey);
 
-  const searching = Boolean(debouncedSearch);
+  useEffect(() => {
+    if (rawPage !== null && !validPage) setPage(1, true);
+  }, [rawPage, validPage, setPage]);
+
+  const searching = !local && Boolean(debouncedSearch);
   const year = yearFilter ? Number(yearFilter) : undefined;
   const invalidYear = !searching && year !== undefined && (!Number.isInteger(year) || year < 1 || year > 9999);
   const invalidSearch = Array.from(debouncedSearch).length > 200;
@@ -147,19 +193,29 @@ const CatalogResults = ({ local }: { local: boolean }) => {
 
   // Debounce для поиска (300ms)
   useEffect(() => {
-    const query = searchQuery.trim();
-    if (query === debouncedSearch) return;
-    const timer = setTimeout(() => {
-      setDebouncedSearch(query);
-      setPage(1); // сброс на первую страницу при новом поиске
+    setSearchQuery(debouncedSearch);
+    return () => clearTimeout(searchTimer.current);
+  }, [debouncedSearch, location.key]);
+
+  const changeSearch = (query: string) => {
+    setSearchQuery(query);
+    clearTimeout(searchTimer.current);
+    if (query.trim() === debouncedSearch) return;
+    searchTimer.current = setTimeout(() => {
+      updateParams({ q: query.trim(), page: '' }, true); // сброс на первую страницу при новом поиске
     }, 300);
-    return () => clearTimeout(timer);
-  }, [searchQuery, debouncedSearch]);
+  };
+
+  const changeFilter = (name: string, value: string) => {
+    clearTimeout(searchTimer.current);
+    updateParams({ q: searchQuery.trim(), [name]: value, page: '' });
+  };
 
   // Загрузка фильмов
   useEffect(() => {
     if (validationError) {
       setLoading(false);
+      setLoadedQuery(queryKey);
       return;
     }
     const controller = new AbortController();
@@ -170,7 +226,9 @@ const CatalogResults = ({ local }: { local: boolean }) => {
       ? getLocalMoviesApi({
           page,
           year,
-          sort: sort === 'popularity_desc' ? 'release_date_desc' : sort,
+          q: debouncedSearch,
+          genre_id: selectedGenre ? Number(selectedGenre) : undefined,
+          sort: 'rating_desc',
         }, controller.signal)
       : debouncedSearch
         ? searchMoviesApi(debouncedSearch, page, controller.signal)
@@ -184,12 +242,18 @@ const CatalogResults = ({ local }: { local: boolean }) => {
     request
       .then((data) => {
         if (controller.signal.aborted) return;
+        if (page > Math.max(1, data.total_pages)) {
+          setPage(Math.max(1, data.total_pages), true);
+          return;
+        }
         setMovies(data.results);
         setTotalPages(local ? data.total_pages : Math.min(data.total_pages, 500));
+        setLoadedQuery(queryKey);
       })
       .catch((requestError) => {
         if (!controller.signal.aborted) {
           setError(getApiErrorMessage(requestError, 'Не удалось загрузить фильмы.'));
+          setLoadedQuery(queryKey);
         }
       })
       .finally(() => {
@@ -197,14 +261,17 @@ const CatalogResults = ({ local }: { local: boolean }) => {
       });
 
     return () => controller.abort();
-  }, [local, debouncedSearch, selectedGenre, year, sort, page, catalogAttempt, validationError]);
+  }, [local, debouncedSearch, selectedGenre, year, sort, page, catalogAttempt, validationError, queryKey, setPage]);
 
   const retryCatalog = () => setCatalogAttempt((attempt) => attempt + 1);
+  const genreOptions = local
+    ? localGenres.map(({ id, name }) => ({ id, name }))
+    : tmdbGenres.map(({ tmdb_id, name }) => ({ id: tmdb_id, name }));
 
   return (
     <>
       <div className={styles.filtersBar}>
-        {!local && (
+        {(
           <>
             <input
               type="text"
@@ -212,7 +279,7 @@ const CatalogResults = ({ local }: { local: boolean }) => {
               placeholder="Поиск по названию..."
               aria-label="Поиск по названию"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => changeSearch(e.target.value)}
             />
             <select
               className={styles.select}
@@ -220,13 +287,12 @@ const CatalogResults = ({ local }: { local: boolean }) => {
               disabled={searching}
               value={selectedGenre}
               onChange={(e) => {
-                setSelectedGenre(e.target.value);
-                setPage(1);
+                changeFilter(genreParam, e.target.value);
               }}
             >
               <option value="">Все жанры</option>
-              {tmdbGenres.map((genre) => (
-                <option key={genre.tmdb_id} value={genre.tmdb_id}>
+              {genreOptions.map((genre) => (
+                <option key={genre.id} value={genre.id}>
                   {genre.name}
                 </option>
               ))}
@@ -243,8 +309,7 @@ const CatalogResults = ({ local }: { local: boolean }) => {
           disabled={searching}
           value={yearFilter}
           onChange={(e) => {
-            setYearFilter(e.target.value);
-            setPage(1);
+            changeFilter('year', e.target.value);
           }}
         />
         <select
@@ -253,19 +318,16 @@ const CatalogResults = ({ local }: { local: boolean }) => {
           disabled={searching}
           value={sort}
           onChange={(e) => {
-            setSort(e.target.value as TmdbSort);
-            setPage(1);
+            changeFilter('sort', e.target.value);
           }}
         >
           {!local && <option value="popularity_desc">По популярности</option>}
-          <option value="release_date_desc">Сначала новые</option>
-          <option value="release_date_asc">Сначала старые</option>
-          <option value="rating_desc">Сначала с высоким рейтингом TMDB</option>
-          <option value="rating_asc">Сначала с низким рейтингом TMDB</option>
+          <option value="rating_desc">Лучшие по оценкам TMDB</option>
         </select>
       </div>
 
       {listError && <ErrorState message={listError} onRetry={() => setListAttempt((previous) => previous + 1)} />}
+      {genreError && <ErrorState message={genreError} onRetry={retryCatalog} />}
       {loading ? (
         <Spinner />
       ) : validationError ? (
@@ -275,7 +337,7 @@ const CatalogResults = ({ local }: { local: boolean }) => {
       ) : (
         <>
           {movies.length === 0 ? (
-            <EmptyState message={local && year === undefined && totalPages === 0
+            <EmptyState message={local && !debouncedSearch && !selectedGenre && year === undefined && totalPages === 0
               ? 'В каталоге пока нет фильмов'
               : 'Ничего не найдено'} />
           ) : (
@@ -289,6 +351,10 @@ const CatalogResults = ({ local }: { local: boolean }) => {
                     title: movie.title,
                     poster_url: getTmdbPosterUrl(movie.poster_path),
                     year: movie.release_date ? Number(movie.release_date.slice(0, 4)) : undefined,
+                    genres: movie.genres?.map((genre) => genre.name) ?? movie.genre_ids?.flatMap((id) => {
+                      const genre = tmdbGenres.find((item) => item.tmdb_id === id);
+                      return genre ? [genre.name] : [];
+                    }) ?? [],
                     is_watchlist: lists?.watchlist.has(movie.tmdb_id),
                     is_favorite: lists?.favorite.has(movie.tmdb_id),
                   }}
@@ -300,27 +366,7 @@ const CatalogResults = ({ local }: { local: boolean }) => {
             </div>
           )}
 
-          {(totalPages > 1 || page > 1) && (
-            <div className={styles.pagination}>
-              <button
-                className={styles.pageBtn}
-                disabled={page === 1}
-                onClick={() => setPage((p) => Math.max(p - 1, 1))}
-              >
-                Назад
-              </button>
-              <span className={styles.pageInfo}>
-                {page} из {Math.max(page, totalPages)}
-              </span>
-              <button
-                className={styles.pageBtn}
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(p + 1, totalPages))}
-              >
-                Вперед
-              </button>
-            </div>
-          )}
+          <Pagination page={page} totalPages={totalPages} onChange={(number) => setPage(number)} />
         </>
       )}
     </>

@@ -1,9 +1,14 @@
 from datetime import date
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.catalog import (
+    TMDB_RATING_PRIOR,
+    TMDB_RATING_PRIOR_VOTES,
+    catalog_today,
+)
 from app.db.models import Genre, Movie, MovieGenre, Rating
 from app.integrations.tmdb import TMDBMovieDetails
 from app.schemas.movies import (
@@ -24,8 +29,16 @@ async def list_movies(
     genre_id: int | None,
     year: int | None,
     sort: MovieSort,
+    q: str = "",
 ) -> MoviePage:
     filters = []
+    if q:
+        filters.append(
+            or_(
+                Movie.title.icontains(q, autoescape=True),
+                Movie.original_title.icontains(q, autoescape=True),
+            )
+        )
     if genre_id is not None:
         filters.append(
             select(MovieGenre.movie_id)
@@ -34,13 +47,24 @@ async def list_movies(
         )
     if year is not None:
         filters.append(Movie.release_date.between(date(year, 1, 1), date(year, 12, 31)))
+    if sort == "release_date_desc":
+        filters.append(Movie.release_date <= catalog_today())
 
+    weighted_rating = (
+        Movie.tmdb_vote_average * Movie.tmdb_vote_count
+        + TMDB_RATING_PRIOR * TMDB_RATING_PRIOR_VOTES
+    ) / (Movie.tmdb_vote_count + TMDB_RATING_PRIOR_VOTES)
     sort_order = {
         "release_date_asc": Movie.release_date.asc(),
         "release_date_desc": Movie.release_date.desc(),
         "rating_asc": Movie.tmdb_vote_average.asc(),
-        "rating_desc": Movie.tmdb_vote_average.desc(),
+        "rating_desc": weighted_rating.desc(),
     }[sort]
+    tie_breakers = (
+        [Movie.tmdb_vote_count.desc().nulls_last(), Movie.id]
+        if sort == "rating_desc"
+        else [Movie.id]
+    )
     offset = (page - 1) * CATALOG_PAGE_SIZE
     total_results = (
         await session.scalar(select(func.count()).select_from(Movie).where(*filters))
@@ -59,7 +83,7 @@ async def list_movies(
     movies = await session.scalars(
         select(Movie)
         .where(*filters)
-        .order_by(sort_order.nulls_last(), Movie.id)
+        .order_by(sort_order.nulls_last(), *tie_breakers)
         .offset(offset)
         .limit(CATALOG_PAGE_SIZE)
     )
@@ -74,6 +98,16 @@ async def list_movies(
     for movie_id, genre in genres:
         movies_by_id[movie_id].genres.append(GenreResponse.model_validate(genre))
     return result
+
+
+async def list_genres(session: AsyncSession) -> list[GenreResponse]:
+    genres = await session.scalars(
+        select(Genre)
+        .join(MovieGenre, MovieGenre.genre_id == Genre.id)
+        .distinct()
+        .order_by(Genre.name, Genre.id)
+    )
+    return [GenreResponse.model_validate(genre) for genre in genres]
 
 
 async def movie_response(session: AsyncSession, movie: Movie) -> MovieDetailResponse:

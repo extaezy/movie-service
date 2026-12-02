@@ -230,3 +230,12 @@
   opacity: 0.55;
   cursor: wait;
 }
+.genres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+  font-size: 12px;
+  color: #c4b5fd;
+}
+.genres span { padding: 3px 7px; background: #292036; border-radius: 6px; }

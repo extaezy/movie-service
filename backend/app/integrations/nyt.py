@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 import time
 import unicodedata
@@ -23,6 +24,7 @@ from app.schemas.critic_reviews import CriticText
 
 request_lock = asyncio.Lock()
 next_request_at = 0.0
+NYT_RATE_LIMIT_MESSAGE = "Лимит запросов NYT исчерпан. Повторите позже"
 
 
 class NYTSettings(BaseSettings):
@@ -77,7 +79,9 @@ class NYTArticle(BaseModel):
 
 
 def normalize_film_title(value: str) -> str:
-    value = unicodedata.normalize("NFKD", value).casefold()
+    value = unicodedata.normalize("NFKD", value).casefold().strip()
+    value = re.sub(r",\s*(?:the|an|a)\s*$", "", value)
+    value = re.sub(r"^(?:the|an|a)\s+", "", value)
     return "".join(character for character in value if character.isalnum())
 
 
@@ -91,7 +95,12 @@ def article_film_tags(article: NYTArticle) -> set[tuple[str, str | None]]:
         )
         if match:
             films.add((normalize_film_title(match[1]), match[2]))
-    return films
+    dated_titles = {title for title, year in films if year is not None}
+    return {
+        (title, year)
+        for title, year in films
+        if year is not None or title not in dated_titles
+    }
 
 
 def article_matches_movie(article: NYTArticle, titles: set[str], year: int) -> bool:
@@ -118,10 +127,20 @@ class NYTClient:
         self.client = client
         self.key = key
 
-    async def search_reviews(self, title: str) -> list[dict]:
-        result = await self.request_articles(
-            {"q": f"{title} review", "sort": "relevance", "page": 0}
-        )
+    async def search_reviews(
+        self, title: str, *, year: int | None = None, page: int = 0
+    ) -> list[dict]:
+        params = {
+            "q": json.dumps(title, ensure_ascii=False),
+            "sort": "relevance",
+            "page": page,
+        }
+        if year is not None:
+            params.update(
+                begin_date=f"{max(1, year - 1):04d}0101",
+                end_date=f"{min(9999, year + 1):04d}1231",
+            )
+        result = await self.request_articles(params)
         return result["docs"] or []
 
     async def get_publications(self, day: date, page: int) -> tuple[list[dict], int]:
@@ -152,6 +171,8 @@ class NYTClient:
     async def request_articles(self, params: dict) -> dict:
         global next_request_at
         async with request_lock:
+            if next_request_at - time.monotonic() > 12:
+                raise HTTPException(502, NYT_RATE_LIMIT_MESSAGE)
             await asyncio.sleep(max(0, next_request_at - time.monotonic()))
             next_request_at = time.monotonic() + 12
             try:
@@ -160,9 +181,8 @@ class NYTClient:
                     params={**params, "api-key": self.key},
                 )
                 if response.status_code == 429:
-                    raise HTTPException(
-                        502, "Лимит запросов NYT исчерпан. Повторите позже"
-                    )
+                    next_request_at = time.monotonic() + 24 * 60 * 60
+                    raise HTTPException(502, NYT_RATE_LIMIT_MESSAGE)
                 response.raise_for_status()
                 payload = response.json()
                 if not isinstance(payload, dict) or payload.get("status") != "OK":

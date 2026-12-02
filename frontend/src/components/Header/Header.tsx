@@ -1,10 +1,26 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.tsx';
 import styles from './Header.module.css';
+import { Avatar } from '../Avatar/Avatar';
+import { useToast } from '../../context/ToastContext';
+import { getApiErrorMessage } from '../../api/errors';
 
 export const Header: React.FC = () => {
   const { user, logout } = useAuth();
+  const { showToast } = useToast();
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await logout();
+    } catch (error: unknown) {
+      showToast(getApiErrorMessage(error, 'Не удалось выйти. Попробуйте ещё раз.'));
+    } finally {
+      setLoggingOut(false);
+    }
+  };
 
   return (
     <header className={styles.header}>
@@ -26,16 +42,19 @@ export const Header: React.FC = () => {
         <div className={styles.userSection}>
           {user ? (
             <>
+              {user.role === 'admin' && (
+                <NavLink to="/admin" className={styles.adminLink}>Администрирование</NavLink>
+              )}
               <Link to={`/profile/${user.username}`} className={styles.profileLink}>
-                <img
-                  src={user.avatar_url || 'https://via.placeholder.com/36'}
-                  alt={user.username}
+                <Avatar
+                  src={user.avatar_url}
+                  name={user.username}
                   className={styles.avatar}
                 />
                 <span className={styles.username}>{user.display_name || user.username}</span>
               </Link>
-              <button onClick={logout} className={styles.logoutBtn} title="Выйти">
-                Выйти
+              <button onClick={handleLogout} disabled={loggingOut} className={styles.logoutBtn} title="Выйти">
+                {loggingOut ? 'Выходим…' : 'Выйти'}
               </button>
             </>
           ) : (

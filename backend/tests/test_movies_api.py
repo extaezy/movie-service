@@ -14,6 +14,7 @@ from pydantic import SecretStr
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.catalog import catalog_today
 from app.integrations.tmdb import open_tmdb_client
 from app.schemas.movies import MovieDetailResponse, MoviePage
 
@@ -424,7 +425,7 @@ async def test_catalog_is_public_and_passes_valid_parameters(
     assert response.status_code == 200
     assert response.json() == expected_json
     movie_api.list_movies.assert_awaited_once_with(
-        movie_api.session, **expected_arguments
+        movie_api.session, **expected_arguments, q=""
     )
     movie_api.get_by_id.assert_not_awaited()
     movie_api.get_by_tmdb_id.assert_not_awaited()
@@ -528,6 +529,11 @@ async def test_discover_is_public_and_translates_request_parameters(
     expected_filters,
 ):
     page = params.get("page", 1)
+    if params.get("sort") == "release_date_desc":
+        expected_filters = {
+            **expected_filters,
+            "primary_release_date.lte": catalog_today().isoformat(),
+        }
     tmdb_search_payload.update(page=page, total_pages=500, total_results=10000)
     expected_json = deepcopy(tmdb_search_expected_json)
     expected_json.update(page=page, total_pages=500, total_results=10000)

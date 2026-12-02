@@ -16,6 +16,7 @@ import { MovieCard } from '../../components/MovieCard/MovieCard';
 import { Spinner } from '../../components/Spinner/Spinner';
 import { useAuth } from '../../context/AuthContext';
 import styles from './Profile.module.css';
+import { Avatar } from '../../components/Avatar/Avatar';
 
 const profileTabs = { lists: 'Списки', ratings: 'Оценки', reviews: 'Рецензии' };
 const listTabs = { watchlist: 'Планирую посмотреть', watched: 'Просмотрено', favorite: 'Любимое' };
@@ -190,11 +191,7 @@ function ProfileView({ username, token, isOwnProfile }: ProfileRequest & { isOwn
     <div className={styles.container}>
       {/* Шапка профиля */}
       <div className={styles.profileHeader}>
-        {profile.avatar_url ? (
-          <img src={profile.avatar_url} alt="" className={styles.avatar} />
-        ) : (
-          <div className={styles.avatar} aria-hidden="true" />
-        )}
+        <Avatar src={profile.avatar_url} name={profile.username} size={120} className={styles.avatar} />
         <div className={styles.profileInfo}>
           <h1 className={styles.displayName}>{fullProfile?.display_name || profile.username}</h1>
           {fullProfile?.display_name && <span className={styles.username}>@{profile.username}</span>}

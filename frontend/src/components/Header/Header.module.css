@@ -50,6 +50,23 @@
   display: flex;
   align-items: center;
   gap: 16px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.adminLink {
+  border: 1px solid #7c3aed;
+  background-color: #261b3b;
+  color: #ddd6fe;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.adminLink:hover,
+.adminLink[aria-current='page'] {
+  background-color: #7c3aed;
+  color: #fff;
 }
 .profileLink {
   display: flex;
@@ -99,4 +116,21 @@
 }
 .loginBtn:hover {
   background-color: #8b5cf6;
+}
+@media (max-width: 1000px) {
+  .container {
+    height: auto;
+    min-height: 64px;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding-block: 12px;
+  }
+  .nav {
+    order: 3;
+    width: 100%;
+    justify-content: center;
+  }
+  .userSection {
+    margin-left: auto;
+  }
 }

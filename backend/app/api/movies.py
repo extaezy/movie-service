@@ -16,6 +16,7 @@ from app.integrations.tmdb import (
 from app.repositories.movie_repository import (
     get_movie_by_id,
     get_movie_by_tmdb_id,
+    list_genres,
     list_movies,
     save_movie,
 )
@@ -25,12 +26,14 @@ from app.repositories.rating_repository import (
     upsert_rating,
 )
 from app.schemas.movies import (
+    GenreResponse,
     MovieDetailResponse,
     MoviePage,
     MovieSort,
     SimilarMoviesResponse,
 )
 from app.schemas.ratings import PersonalRatingResponse, RatingResponse, RatingUpdate
+from app.services.movie_ranking_service import discover_ranked_movies
 from app.services.similar_movie_service import get_similar_movies
 
 router = APIRouter(prefix="/movies", tags=["movies"])
@@ -49,10 +52,18 @@ async def get_catalog(
     genre_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
     year: Annotated[int | None, Query(ge=1, le=9999)] = None,
     sort: MovieSort = "release_date_desc",
+    q: Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=200), Query()
+    ] = "",
 ) -> MoviePage:
     return await list_movies(
-        session, page=page, genre_id=genre_id, year=year, sort=sort
+        session, page=page, genre_id=genre_id, year=year, sort=sort, q=q
     )
+
+
+@router.get("/genres", response_model=list[GenreResponse])
+async def get_catalog_genres(session: DatabaseSession) -> list[GenreResponse]:
+    return await list_genres(session)
 
 
 @router.get("/discover", response_model=TMDBSearchResult, response_model_by_alias=False)
@@ -63,6 +74,10 @@ async def discover_movies(
     sort: TMDBDiscoverSort = "popularity_desc",
 ) -> TMDBSearchResult:
     async with open_tmdb_client() as client:
+        if sort == "rating_desc":
+            return await discover_ranked_movies(
+                client, page=page, tmdb_genre_id=tmdb_genre_id, year=year
+            )
         return await client.discover_movies(
             page=page, tmdb_genre_id=tmdb_genre_id, year=year, sort=sort
         )

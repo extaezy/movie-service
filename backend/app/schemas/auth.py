@@ -42,3 +42,4 @@ class CurrentUserResponse(BaseModel):
     id: UUID
     username: str
     email: EmailStr
+    role: Literal["user", "admin"] = "user"

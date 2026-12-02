@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { getApiErrorMessage } from '../../api/errors';
 import { getMovieListApi, removeMovieListEntryApi } from '../../api/lists';
 import type { ListType, MovieListPage } from '../../api/lists';
-import { getTmdbPosterUrl } from '../../api/movies';
+import { getLocalGenresApi, getTmdbPosterUrl } from '../../api/movies';
 import { EmptyState } from '../../components/EmptyState/EmptyState';
 import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { MovieCard } from '../../components/MovieCard/MovieCard';
@@ -16,14 +16,31 @@ import styles from './Lists.module.css';
 
 export const SavedMovieList = ({ listType }: { listType: ListType }) => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const isWatched = listType === 'watched';
-  const query = isWatched ? (searchParams.get('q') ?? '').trim().slice(0, 200) : '';
-  const genreParam = isWatched ? Number(searchParams.get('genre_id')) : 0;
+  const supportsFilters = listType === 'watched' || listType === 'watchlist';
+  const query = supportsFilters ? (searchParams.get('q') ?? '').trim().slice(0, 200) : '';
+  const genreParam = supportsFilters ? Number(searchParams.get('genre_id')) : 0;
   const genreId = Number.isInteger(genreParam) && genreParam > 0 && genreParam <= 2147483647
     ? genreParam
     : undefined;
-  const genreName = genreId ? searchParams.get('genre_name') : null;
   const [titleInput, setTitleInput] = useState(query);
+  const [genres, setGenres] = useState<Awaited<ReturnType<typeof getLocalGenresApi>>>([]);
+  const [genreError, setGenreError] = useState('');
+  const [genreLoading, setGenreLoading] = useState(true);
+  const [genreAttempt, setGenreAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!supportsFilters) return;
+    const controller = new AbortController();
+    setGenreLoading(true);
+    setGenreError('');
+    getLocalGenresApi(controller.signal).then(
+      (data) => { if (!controller.signal.aborted) setGenres(data); },
+      (error: unknown) => {
+        if (!controller.signal.aborted) setGenreError(getApiErrorMessage(error, 'Не удалось загрузить жанры.'));
+      },
+    ).finally(() => { if (!controller.signal.aborted) setGenreLoading(false); });
+    return () => controller.abort();
+  }, [supportsFilters, genreAttempt]);
 
   useEffect(() => setTitleInput(query), [query]);
 
@@ -38,9 +55,10 @@ export const SavedMovieList = ({ listType }: { listType: ListType }) => {
     setSearchParams(params);
   };
 
-  const clearGenre = () => {
+  const changeGenre = (value: string) => {
     const params = new URLSearchParams(searchParams);
-    params.delete('genre_id');
+    if (value) params.set('genre_id', value);
+    else params.delete('genre_id');
     params.delete('genre_name');
     setSearchParams(params);
   };
@@ -48,7 +66,7 @@ export const SavedMovieList = ({ listType }: { listType: ListType }) => {
   return (
     <div className={styles.container}>
       <ListTabs currentType={listType} />
-      {isWatched && (
+      {supportsFilters && (
         <form className={styles.filtersBar} onSubmit={searchByTitle}>
           <input
             type="search"
@@ -60,17 +78,22 @@ export const SavedMovieList = ({ listType }: { listType: ListType }) => {
             className={styles.searchInput}
           />
           <button type="submit" className={styles.pageBtn}>Найти</button>
-          {genreId !== undefined && (
-            <button
-              type="button"
-              className={styles.pageBtn}
-              onClick={clearGenre}
-            >
-              {genreName ? `Сбросить жанр «${genreName}»` : 'Сбросить жанр'}
-            </button>
-          )}
+          <select
+            aria-label="Жанр"
+            className={styles.genreSelect}
+            value={genreId ?? ''}
+            disabled={genreLoading || Boolean(genreError)}
+            onChange={(event) => changeGenre(event.target.value)}
+          >
+            <option value="">Все жанры</option>
+            {genreId !== undefined && !genres.some((genre) => genre.id === genreId) && (
+              <option value={genreId}>Выбранный жанр</option>
+            )}
+            {genres.map((genre) => <option key={genre.id} value={genre.id}>{genre.name}</option>)}
+          </select>
         </form>
       )}
+      {genreError && <ErrorState message={genreError} onRetry={() => setGenreAttempt((previous) => previous + 1)} />}
       <MovieListResults
         key={`${listType}:${genreId ?? ''}:${query}`}
         listType={listType}

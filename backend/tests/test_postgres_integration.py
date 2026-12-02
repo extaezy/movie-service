@@ -556,12 +556,14 @@ async def test_me_returns_token_owner(client, database):
             "id": str(first_user.id),
             "username": first_user_data["username"],
             "email": first_user_data["email"],
+            "role": "user",
         }
 
         assert second_me.json() == {
             "id": str(second_user.id),
             "username": second_user_data["username"],
             "email": second_user_data["email"],
+            "role": "user",
         }
 
 @pytest.mark.parametrize("duplicate_field", ["username", "email"])

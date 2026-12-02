@@ -4,7 +4,7 @@ import type { Movie } from '../../types';
 import styles from './MovieCard.module.css';
 
 interface MovieCardProps {
-  movie: Pick<Movie, 'id' | 'title' | 'poster_url' | 'is_favorite' | 'is_watchlist' | 'rating' | 'trailer_url'> & { year?: number };
+  movie: Pick<Movie, 'id' | 'title' | 'poster_url' | 'is_favorite' | 'is_watchlist' | 'rating' | 'trailer_url'> & { year?: number; genres?: string[] };
   to: string;
   actionsDisabled?: boolean;
   onToggleFavorite?: (id: string, event: React.MouseEvent) => void;
@@ -75,6 +75,9 @@ export const MovieCard: React.FC<MovieCardProps> = ({
         )}
         <Link to={to} className={styles.title} title={movie.title}>{movie.title}</Link>
         {movie.year !== undefined && <span className={styles.year}>{movie.year}</span>}
+        {movie.genres !== undefined && <div className={styles.genres}>
+          {movie.genres.length ? movie.genres.map((genre) => <span key={genre}>{genre}</span>) : <span>Жанры не указаны</span>}
+        </div>}
         {onAddToWatchlist && (
           <button
             type="button"

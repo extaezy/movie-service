@@ -57,6 +57,15 @@
 .searchInput:focus-visible {
   outline: 1px solid #7c3aed;
 }
+.genreSelect {
+  background-color: #1a1a24;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font: inherit;
+  max-width: 100%;
+}
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

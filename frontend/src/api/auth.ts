@@ -1,5 +1,6 @@
 import { httpClient } from './httpClient';
-import type { CurrentUser } from '../types';
+import type { CurrentUser, User } from '../types';
+import type { FullProfile } from './profile';
 
 export interface LoginCredentials {
   identifier: string;
@@ -28,11 +29,26 @@ export const loginApi = async (data: LoginCredentials): Promise<TokenResponse> =
   return response.data;
 };
 
-export const getCurrentUserApi = async (token: string): Promise<CurrentUser> => {
+export const logoutApi = async (): Promise<void> => {
+  await httpClient.post('/auth/logout', undefined, {
+    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+  });
+};
+
+export const getCurrentUserApi = async (token: string): Promise<User> => {
   const response = await httpClient.get<CurrentUser>('/auth/me', {
     headers: { Authorization: `Bearer ${token}` },
   });
-  return response.data;
+  const { data: profile } = await httpClient.get<FullProfile>(`/users/${encodeURIComponent(response.data.username)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return {
+    ...response.data,
+    display_name: profile.display_name ?? undefined,
+    bio: profile.bio ?? undefined,
+    avatar_url: profile.avatar_url ?? undefined,
+    is_private: profile.is_private,
+  };
 };
 
 export const registerApi = async (data: RegisterData): Promise<RegisterResponse> => {

@@ -2,16 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { isAxiosError } from 'axios';
 import { Link } from 'react-router-dom';
-import { createCriticReviewApi, deleteCriticReviewApi, getAdminCriticReviewsApi, importNytCriticReviewsApi } from '../../api/criticReviews';
-import type { CriticReviewResponse, NytCriticReviewImport } from '../../api/criticReviews';
+import { createCriticReviewApi, deleteCriticReviewApi, getAdminCriticReviewsApi } from '../../api/criticReviews';
+import type { CriticReviewResponse } from '../../api/criticReviews';
 import { getApiErrorMessage } from '../../api/errors';
 import { EmptyState } from '../../components/EmptyState/EmptyState';
 import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { Spinner } from '../../components/Spinner/Spinner';
 import { useAuth } from '../../context/AuthContext';
 import styles from './Admin.module.css';
+import { MoviePicker } from './MoviePicker';
+import type { SelectedMovie } from './MoviePicker';
 
-const maximumMovieId = 2147483647;
 const accessError = 'Требуются права администратора.';
 
 function AdminReviews({ token }: { token: string }) {
@@ -21,12 +22,12 @@ function AdminReviews({ token }: { token: string }) {
   const [error, setError] = useState('');
   const [authorized, setAuthorized] = useState(false);
   const [forbidden, setForbidden] = useState(false);
-  const [pendingAction, setPendingAction] = useState<'create' | 'delete' | 'import' | null>(null);
+  const [pendingAction, setPendingAction] = useState<'create' | 'delete' | null>(null);
   const pending = pendingAction !== null;
   const [formError, setFormError] = useState('');
   const [deleteError, setDeleteError] = useState('');
-  const [importError, setImportError] = useState('');
-  const [importResult, setImportResult] = useState<NytCriticReviewImport | null>(null);
+  const [selectedMovie, setSelectedMovie] = useState<SelectedMovie | null>(null);
+  const [filterMovie, setFilterMovie] = useState<SelectedMovie | null>(null);
   const [status, setStatus] = useState('');
   const mutation = useRef<AbortController | null>(null);
 
@@ -95,15 +96,15 @@ function AdminReviews({ token }: { token: string }) {
     const sourceName = read('source_name');
     const excerpt = read('excerpt');
 
-    if (!sourceName || !excerpt) {
-      setFormError('Заполните источник и выдержку.');
+    if (!selectedMovie || !sourceName || !excerpt) {
+      setFormError('Выберите фильм, заполните источник и выдержку.');
       return;
     }
 
     setFormError('');
     void runMutation('create', async (signal) => {
       const review = await createCriticReviewApi({
-        movie_id: Number(read('movie_id')),
+        movie_id: selectedMovie.id,
         source_name: sourceName,
         critic_name: read('critic_name') || undefined,
         language: read('language'),
@@ -114,6 +115,7 @@ function AdminReviews({ token }: { token: string }) {
       }, token, signal);
       if (signal.aborted) return;
       form.reset();
+      setSelectedMovie(null);
       setStatus(`Рецензия №${review.id} добавлена.`);
       load(1);
     }, (err) => setFormError(getApiErrorMessage(err, 'Не удалось добавить рецензию.')));
@@ -131,52 +133,12 @@ function AdminReviews({ token }: { token: string }) {
     }, (err) => setDeleteError(getApiErrorMessage(err, 'Не удалось удалить рецензию.')));
   };
 
-  const importReviews = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (mutation.current) return;
-    setImportError('');
-    setImportResult(null);
-    const rawIds = String(new FormData(event.currentTarget).get('nyt_movie_ids') ?? '').trim().split(/[,\s]+/);
-    const movieIds = rawIds.map(Number);
-    if (
-      rawIds.length > 5
-      || rawIds.some((id) => !/^\d+$/.test(id))
-      || movieIds.some((id) => id < 1 || id > maximumMovieId)
-      || new Set(movieIds).size !== movieIds.length
-    ) {
-      setImportError('Введите от 1 до 5 разных целых ID фильмов от 1 до 2147483647.');
-      return;
-    }
-
-    void runMutation('import', async (signal) => {
-      const result = await importNytCriticReviewsApi(movieIds, token, signal);
-      if (signal.aborted) return;
-      setImportResult(result);
-      load(1);
-    }, (err) => {
-      if (isAxiosError<{ detail?: string }>(err)) {
-        if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
-          setImportError('Сервер долго не отвечает. Проверьте список рецензий перед повторным импортом.');
-          return;
-        }
-        const statusCode = err.response?.status;
-        const detail = err.response?.data?.detail;
-        if ((statusCode === 502 || statusCode === 503) && typeof detail === 'string' && detail) {
-          setImportError(detail);
-          return;
-        }
-      }
-      setImportError(getApiErrorMessage(err, 'Не удалось импортировать рецензии NYT.'));
-    });
-  };
-
   const filter = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const movieId = new FormData(event.currentTarget).get('movie_filter');
     setError('');
     setDeleteError('');
     setLoading(true);
-    setQuery({ page: 1, movieId: movieId ? Number(movieId) : undefined });
+    setQuery({ page: 1, movieId: filterMovie?.id });
   };
 
   if (forbidden) return <ErrorState message={accessError} />;
@@ -187,48 +149,14 @@ function AdminReviews({ token }: { token: string }) {
     <div className={styles.container}>
       <h1>Администрирование рецензий критиков</h1>
       {status && <p className={styles.status} role="status">{status}</p>}
-      <section className={`${styles.panel} ${styles.importPanel}`}>
-        <h2>Архивный импорт NYT</h2>
-        <form className={styles.filter} onSubmit={importReviews}>
-          <label>
-            ID фильмов
-            <input name="nyt_movie_ids" type="text" required disabled={pending} aria-describedby="nyt-import-hint" />
-            <small id="nyt-import-hint">До пяти внутренних ID через запятую или пробел.</small>
-          </label>
-          <button className={styles.primary} type="submit" disabled={pending}>
-            {pendingAction === 'import' ? 'Импортируем…' : 'Импортировать из NYT'}
-          </button>
-        </form>
-        {pendingAction === 'import' && <p role="status">Импорт может занять около минуты.</p>}
-        {importError && <p className={styles.error} role="alert">{importError}</p>}
-        {importResult && (
-          <>
-            <p className={styles.status} role="status">Импорт завершён. Добавлено рецензий: {importResult.imported}.</p>
-            <ul className={styles.importResults}>
-              {importResult.results.map((result) => (
-                <li key={result.movie_id}>
-                  <Link to={`/movies/${result.movie_id}`}>Фильм №{result.movie_id}</Link>
-                  <span>
-                    Найдено: {result.fetched} · Добавлено: {result.imported} ·
-                    Уже в базе: {result.skipped_existing} · Без совпадения: {result.skipped_unmatched}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      </section>
+      <p className={styles.description}>Рецензии NYT загружаются автоматически. Здесь можно добавить публикацию из другого внешнего источника.</p>
       <div className={styles.columns}>
         <section className={styles.panel}>
           <h2>Добавить рецензию</h2>
           <form onSubmit={createReview}>
             <fieldset disabled={pending} className={styles.fields}>
-              <label>
-                ID фильма
-                <input name="movie_id" type="number" min="1" max={maximumMovieId} required aria-describedby="admin-movie-id-hint" />
-                <small id="admin-movie-id-hint">Число в адресе карточки /movies/…</small>
-              </label>
-              <label>Источник<input name="source_name" required /></label>
+              <MoviePicker label="Фильм для рецензии" value={selectedMovie} onChange={setSelectedMovie} disabled={pending} />
+              <label>Источник<input name="source_name" placeholder="Название издания, кроме NYT" required /></label>
               <label>
                 Язык
                 <input name="language" defaultValue="ru" pattern="[a-z]{2}" size={4} maxLength={2} required aria-describedby="admin-language-hint" />
@@ -248,8 +176,15 @@ function AdminReviews({ token }: { token: string }) {
         <section className={styles.panel} aria-busy={loading || pending}>
           <h2>Рецензии</h2>
           <form className={styles.filter} onSubmit={filter}>
-            <label>Фильтр по ID фильма<input name="movie_filter" type="number" min="1" max={maximumMovieId} disabled={pending} /></label>
+            <MoviePicker label="Фильтр по фильму" value={filterMovie} onChange={setFilterMovie} disabled={pending} />
             <button type="submit" disabled={pending}>Применить</button>
+            <button type="button" disabled={pending} onClick={() => {
+              setFilterMovie(null);
+              setError('');
+              setDeleteError('');
+              setLoading(true);
+              setQuery({ page: 1 });
+            }}>Все фильмы</button>
           </form>
           {deleteError && <p className={styles.error} role="alert">{deleteError}</p>}
           {loading ? <Spinner /> : error ? (
@@ -264,7 +199,7 @@ function AdminReviews({ token }: { token: string }) {
                       {review.source.name}{review.critic && ` · ${review.critic.name}`} · {review.language.toUpperCase()}
                     </p>
                     <p className={styles.excerpt}>{review.excerpt}</p>
-                    <Link to={`/movies/${review.movie_id}`}>Фильм №{review.movie_id}</Link>
+                    <Link to={`/movies/${review.movie_id}`}>Открыть фильм</Link>
                   </div>
                   <button type="button" className={styles.danger} onClick={() => removeReview(review)} disabled={pending}>Удалить</button>
                 </li>

@@ -41,11 +41,30 @@ class CriticReviewCreate(BaseModel):
     excerpt: CriticText
     published_at: AwareDatetime | None = None
 
+    @field_validator("source_name")
+    @classmethod
+    def validate_manual_source(cls, value: str) -> str:
+        if " ".join(value.casefold().split()) in {
+            "nyt",
+            "nytimes",
+            "new york times",
+            "the new york times",
+        }:
+            raise ValueError(
+                "Рецензии NYT загружаются автоматически. Выберите другой источник"
+            )
+        return value
+
     @field_validator("external_url")
     @classmethod
     def validate_publication_url(cls, value: HttpUrl) -> HttpUrl:
         if value.username is not None or value.password is not None:
             raise ValueError("Ссылка не должна содержать логин и пароль")
+        host = (value.host or "").lower().rstrip(".")
+        if host == "nytimes.com" or host.endswith(".nytimes.com"):
+            raise ValueError(
+                "Рецензии NYT загружаются автоматически. Укажите публикацию другого источника"
+            )
         return value
 
 
@@ -82,21 +101,6 @@ class CriticReviewPage(BaseModel):
     total_results: int
     total_pages: int
     results: list[CriticReviewResponse]
-
-
-class CriticReviewImport(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    movie_ids: list[Annotated[int, Field(strict=True, ge=1, le=2147483647)]] = Field(
-        min_length=1, max_length=5
-    )
-
-    @field_validator("movie_ids")
-    @classmethod
-    def validate_unique_movies(cls, value: list[int]) -> list[int]:
-        if len(set(value)) != len(value):
-            raise ValueError("ID фильмов не должны повторяться")
-        return value
 
 
 class CriticReviewImportResult(BaseModel):

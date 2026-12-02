@@ -9,6 +9,7 @@
 .tabsBar {
   display: flex;
   gap: 24px;
+  flex-wrap: wrap;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
 }
 .tabBtn {
@@ -101,6 +102,30 @@
   font-weight: 500;
   cursor: pointer;
   transition: all 0.2s;
+  text-decoration: none;
+}
+.searchSection {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.searchForm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.searchInput {
+  flex: 1 1 220px;
+  min-width: 0;
+  background-color: #1a1a24;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font: inherit;
+}
+.searchInput:focus-visible {
+  outline: 1px solid #7c3aed;
 }
 .outlineBtn:hover {
   color: #ffffff;

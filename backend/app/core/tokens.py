@@ -1,9 +1,21 @@
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from secrets import token_urlsafe
 
 import jwt
 from jwt.exceptions import InvalidTokenError
 
 from app.core.config import settings
+
+REFRESH_TOKEN_LIFETIME = timedelta(days=7)
+
+
+def create_refresh_token() -> str:
+    return token_urlsafe(32)
+
+
+def hash_refresh_token(token: str) -> str:
+    return sha256(token.encode()).hexdigest()
 
 
 def create_access_token(user_id: str) -> str:

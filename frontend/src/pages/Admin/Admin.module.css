@@ -22,24 +22,15 @@
   font-size: 20px;
   margin: 0 0 16px;
 }
-.importPanel {
-  margin-bottom: 20px;
-}
-.importResults {
-  display: grid;
-  gap: 8px;
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
-.importResults li {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-}
-.importResults a {
-  color: #c4b5fd;
-}
+.description { color: #a8aab7; margin: 0 0 20px; }
+.moviePicker { display: grid; gap: 8px; min-width: 0; width: 100%; }
+.movieOptions { display: grid; gap: 6px; max-height: 320px; overflow-y: auto; list-style: none; padding: 0; margin: 0; }
+.panel .movieOption { display: flex; align-items: center; gap: 12px; text-align: left; width: 100%; }
+.panel .movieOption:hover:not(:disabled) { background: #2a2041; border-color: #7c3aed; }
+.movieOption span { display: grid; gap: 5px; }
+.moviePoster { width: 44px; height: 66px; object-fit: cover; border-radius: 4px; flex-shrink: 0; }
+.selectedMovie { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.selectedMovie a { color: #c4b5fd; flex: 1; }
 .fields {
   display: grid;
   gap: 12px;
@@ -95,6 +86,8 @@
 .panel .danger {
   color: #fca5a5;
   border-color: #864955;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .filter,
 .pagination,
@@ -126,6 +119,7 @@
 .excerpt {
   margin: 0 0 5px;
 }
+.review > div { min-width: 0; flex: 1; }
 .excerpt {
   display: -webkit-box;
   -webkit-box-orient: vertical;

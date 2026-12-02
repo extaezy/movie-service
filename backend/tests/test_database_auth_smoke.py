@@ -86,6 +86,7 @@ async def test_database_auth_with_rollback():
                             "id": str(user_id),
                             "username": username,
                             "email": registration["email"],
+                            "role": "user",
                         }
                     assert (await client.get("/auth/me")).status_code == 401
                     wrong = await client.post(

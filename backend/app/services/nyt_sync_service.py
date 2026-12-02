@@ -11,9 +11,6 @@ from app.db.database import async_session
 from app.db.models import ExternalSyncState, Movie
 from app.integrations.nyt import (
     NYTArticle,
-    article_film_tags,
-    article_matches_movie,
-    normalize_film_title,
     open_nyt_client,
 )
 from app.repositories.critic_review_repository import (
@@ -27,6 +24,7 @@ from app.repositories.sync_state_repository import (
     release_nyt_sync_lease,
     renew_nyt_sync_lease,
 )
+from app.services.nyt_movie_matching import index_movie_titles, match_article_to_movie
 
 logger = logging.getLogger(__name__)
 
@@ -56,13 +54,7 @@ async def sync_new_nyt_reviews() -> int:
                     .order_by(Movie.id)
                 )
             ).all()
-            movie_index: dict[str, dict] = {}
-            for movie in movies:
-                for title in (movie.title, movie.original_title):
-                    if title:
-                        movie_index.setdefault(normalize_film_title(title), {})[
-                            movie.id
-                        ] = movie
+            movie_index = index_movie_titles(movies)
             await session.rollback()
             async with open_nyt_client() as client:
                 while day <= end_day:
@@ -80,19 +72,9 @@ async def sync_new_nyt_reviews() -> int:
                                 raise HTTPException(
                                     502, "NYT вернул статью за другой день"
                                 )
-                            films = article_film_tags(article)
-                            if len(films) != 1:
-                                continue
-                            title, _ = next(iter(films))
-                            matches = [
-                                movie
-                                for movie in movie_index.get(title, {}).values()
-                                if article_matches_movie(
-                                    article, {title}, movie.release_date.year
-                                )
-                            ]
-                            if len(matches) == 1:
-                                candidates.append((matches[0], article))
+                            movie = match_article_to_movie(article, movie_index)
+                            if movie is not None:
+                                candidates.append((movie, article))
                         state = await renew_nyt_sync_lease(session, token)
                         for movie, article in sorted(
                             candidates, key=lambda candidate: candidate[0].id

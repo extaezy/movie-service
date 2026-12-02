@@ -17,6 +17,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.catalog import TMDB_RATING_MIN_VOTES, catalog_today
 from app.db.settings import BASE_DIR
 
 logger = logging.getLogger(__name__)
@@ -69,6 +70,8 @@ class TMDBMovie(BaseModel):
     poster_path: str | None = None
     original_language: str | None = None
     genre_ids: list[int] = Field(default_factory=list)
+    vote_average: float | None = Field(default=None, ge=0, le=10, exclude=True)
+    vote_count: int | None = Field(default=None, ge=0, le=2147483647, exclude=True)
 
     @field_validator("release_date", mode="before")
     @classmethod
@@ -198,6 +201,9 @@ class TMDBClient:
         tmdb_genre_id: int | None,
         year: int | None,
         sort: TMDBDiscoverSort,
+        ranking_order: Literal[
+            "vote_average.desc", "vote_count.desc"
+        ] = "vote_average.desc",
     ) -> TMDBSearchResult:
         sort_by = {
             "popularity_desc": "popularity.desc",
@@ -207,6 +213,12 @@ class TMDBClient:
             "rating_desc": "vote_average.desc",
         }
         filters: dict[str, str | int] = {"sort_by": sort_by[sort]}
+        if sort in {"release_date_desc", "rating_desc"}:
+            filters["primary_release_date.lte"] = catalog_today().isoformat()
+        if sort == "rating_desc":
+            filters["sort_by"] = ranking_order
+            filters["vote_count.gte"] = TMDB_RATING_MIN_VOTES
+            filters["include_video"] = "false"
         if tmdb_genre_id is not None:
             filters["with_genres"] = tmdb_genre_id
         if year is not None:

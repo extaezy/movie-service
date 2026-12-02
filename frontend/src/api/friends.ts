@@ -30,6 +30,15 @@ interface FriendPage<T> {
   results: T[];
 }
 
+export const searchUsersApi = async (q: string, page: number, token: string, signal: AbortSignal) => {
+  const { data } = await httpClient.get<FriendPage<Pick<FriendUser, 'username' | 'avatar_url'>>>('/users', {
+    params: { q, page },
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  return data;
+};
+
 export const getFriendsApi = async (page: number, token: string, signal: AbortSignal) => {
   const { data } = await httpClient.get<FriendPage<FriendUser>>('/friends', {
     params: { page },

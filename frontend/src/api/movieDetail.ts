@@ -127,29 +127,31 @@ export const removeMovieReviewApi = async (
   });
 };
 
-export const openTmdbMovieApi = async (id: string, signal: AbortSignal): Promise<number> => {
-  const response = await httpClient.get<MovieDetailResponse>(`/movies/tmdb/${id}`, { signal });
-  return response.data.id;
+const mapMovieDetail = (data: MovieDetailResponse): MovieDetail => ({
+  id: String(data.id),
+  title: data.title,
+  release_date: data.release_date ?? undefined,
+  poster_url: getTmdbPosterUrl(data.poster_path),
+  genres: data.genres.map(({ name }) => name),
+  catalog_genres: data.genres,
+  duration: data.runtime ?? undefined,
+  description: data.overview ?? undefined,
+  average_rating: data.average_rating,
+  ratings_count: data.ratings_count,
+  tmdb_vote_average: data.tmdb_vote_average,
+  tmdb_vote_count: data.tmdb_vote_count,
+  reviews: [],
+  critic_reviews: [],
+});
+
+export const openTmdbMovieApi = async (id: string, signal: AbortSignal): Promise<MovieDetail> => {
+  const { data } = await httpClient.get<MovieDetailResponse>(`/movies/tmdb/${id}`, { signal });
+  return mapMovieDetail(data);
 };
 
 export const getMovieDetailApi = async (id: string, signal: AbortSignal): Promise<MovieDetail> => {
   const { data } = await httpClient.get<MovieDetailResponse>(`/movies/${id}`, { signal });
-  return {
-    id: String(data.id),
-    title: data.title,
-    release_date: data.release_date ?? undefined,
-    poster_url: getTmdbPosterUrl(data.poster_path),
-    genres: data.genres.map(({ name }) => name),
-    catalog_genres: data.genres,
-    duration: data.runtime ?? undefined,
-    description: data.overview ?? undefined,
-    average_rating: data.average_rating,
-    ratings_count: data.ratings_count,
-    tmdb_vote_average: data.tmdb_vote_average,
-    tmdb_vote_count: data.tmdb_vote_count,
-    reviews: [],
-    critic_reviews: [],
-  };
+  return mapMovieDetail(data);
 };
 
 export const getDemoMovieDetailApi = async (id: string, signal: AbortSignal): Promise<MovieDetail> => {

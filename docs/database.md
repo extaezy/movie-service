@@ -12,7 +12,9 @@
 
 PostgreSQL размещается в общем проекте Supabase. Участники подключают локальный backend к одной базе через `backend/.env`. Предметные таблицы и история Alembic находятся в схеме `movie_service`. Служебные схемы Supabase `auth`, `storage`, `public` не управляются миграциями приложения.
 
-Используется собственная авторизация FastAPI и JWT. Таблица `movie_service.users` не связана с `auth.users` Supabase. Подготовленная миграция создаёт 12 предметных таблиц. FR.AUTH.05 (отзыв JWT при выходе) остаётся отложенным; таблица сессий в эту миграцию не входит.
+Используется собственная авторизация FastAPI и JWT. Таблица `movie_service.users` не связана с `auth.users` Supabase. Подготовленная миграция создаёт 12 предметных таблиц. FR.AUTH.05 реализован через `users.auth_session_id`; отдельная таблица сессий не используется.
+
+Миграция `20261203_0007` добавляет nullable UUID `users.auth_session_id`. Все три поля (ID сессии, хеш refresh, срок refresh) одновременно NULL либо заполнены, что проверяет CHECK `auth_session_fields`. При входе создаётся новый UUID; refresh сохраняет его, logout очищает все три поля только при совпадении хеша предъявленного refresh. Access JWT содержит sid, равный этому UUID. Миграция очищает прежние refresh, поэтому после обновления нужен повторный вход. Downgrade также очищает сессии.
 
 Схему `movie_service` не следует добавлять в Exposed schemas Data API. На всех предметных таблицах включён RLS без клиентских политик. Backend подключается напрямую как владелец таблиц, а прикладные права проверяет FastAPI. Для отдельной ограниченной роли потребуются явные права и RLS-политики.
 
@@ -144,11 +146,15 @@ PK — первичный ключ, FK — ссылка. Обязательно�
 | `password_hash` | `TEXT` | да | — |
 | `role` | `VARCHAR(20)` | да | по умолчанию `user` |
 | `is_active` | `BOOLEAN` | да | по умолчанию `true` |
+| `auth_session_id` | `UUID` | нет | ID текущей сессии, совпадает с sid в access |
+| `refresh_token_hash` | `VARCHAR(64)` | нет | уникальный индекс; SHA-256-хеш refresh |
+| `refresh_token_expires_at` | `TIMESTAMP WITH TIME ZONE` | нет | срок refresh |
 | `created_at` | `TIMESTAMP WITH TIME ZONE` | да | по умолчанию `now()` |
 
 - CHECK: `role IN ('user', 'admin')`.
 - CHECK: `username ~ '^[a-zA-Z0-9]+(_[a-zA-Z0-9]+)*$'`.
 - CHECK: `char_length(username) BETWEEN 4 AND 20`.
+- CHECK: ID сессии, хеш и срок refresh одновременно NULL либо заполнены.
 - UNIQUE: `email`.
 - UNIQUE: `username`.
 

@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from fastapi import HTTPException, status
 from pydantic import EmailStr, TypeAdapter, ValidationError
@@ -64,31 +65,36 @@ async def authenticate_user(user: UserLogin, session: AsyncSession):
         )
 
     refresh_token = create_refresh_token()
+    session_id = uuid4()
     await session.execute(
         update(User)
         .where(User.id == existing_user.id)
         .values(
+            auth_session_id=session_id,
             refresh_token_hash=hash_refresh_token(refresh_token),
             refresh_token_expires_at=datetime.now(UTC) + REFRESH_TOKEN_LIFETIME,
         )
     )
     await session.commit()
-    return create_access_token(str(existing_user.id)), refresh_token
+    return create_access_token(str(existing_user.id), str(session_id)), refresh_token
 
 
 async def refresh_access_token(token: str | None, session: AsyncSession) -> str:
     if not token or len(token) != 43:
         raise HTTPException(status_code=401, detail="Необходимо войти в аккаунт")
-    user_id = await session.scalar(
-        select(User.id).where(
+    result = await session.execute(
+        select(User.id, User.auth_session_id).where(
             User.refresh_token_hash == hash_refresh_token(token),
             User.refresh_token_expires_at > datetime.now(UTC),
             User.is_active.is_(True),
+            User.auth_session_id.is_not(None),
         )
     )
-    if user_id is None:
+    user_session = result.one_or_none()
+    if user_session is None:
         raise HTTPException(status_code=401, detail="Необходимо войти в аккаунт")
-    return create_access_token(str(user_id))
+    user_id, session_id = user_session
+    return create_access_token(str(user_id), str(session_id))
 
 
 async def revoke_refresh_token(token: str | None, session: AsyncSession) -> None:
@@ -96,6 +102,10 @@ async def revoke_refresh_token(token: str | None, session: AsyncSession) -> None
         await session.execute(
             update(User)
             .where(User.refresh_token_hash == hash_refresh_token(token))
-            .values(refresh_token_hash=None, refresh_token_expires_at=None)
+            .values(
+                auth_session_id=None,
+                refresh_token_hash=None,
+                refresh_token_expires_at=None,
+            )
         )
         await session.commit()

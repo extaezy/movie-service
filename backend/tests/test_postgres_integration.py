@@ -1,6 +1,6 @@
 import asyncio
 import os
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
 from uuid import uuid4
@@ -9,7 +9,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from pydantic import SecretStr
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
@@ -589,7 +589,8 @@ async def test_login_and_me(client, identifier):
     token = logged_in.json()["access_token"]
     result = await client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert result.status_code == 200
-    assert set(result.json()) == {"id", "username", "email"}
+    assert set(result.json()) == {"id", "username", "email", "role"}
+    assert result.json()["role"] == "user"
     assert result.json()["username"] == "student_1"
 
 
@@ -883,12 +884,10 @@ async def records(database):
         return user.id, movie.id
 
 
-@pytest.fixture
-def rating_headers(records):
-    from app.core.tokens import create_access_token
-
+@pytest_asyncio.fixture(loop_scope="module")
+async def rating_headers(database, records):
     user_id, _ = records
-    token = create_access_token(str(user_id))
+    token = await issue_access_for_user(database, user_id)
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -989,8 +988,6 @@ async def test_rating_api_requires_authentication(
 async def test_rating_api_keeps_users_ratings_independent(
     client, database, records, rating_headers
 ):
-    from app.core.tokens import create_access_token
-
     first_user_id, movie_id = records
     async with database.sessions() as session, session.begin():
         second_user = User(
@@ -999,7 +996,7 @@ async def test_rating_api_keeps_users_ratings_independent(
             hashed_password="test-only",
         )
         session.add(second_user)
-    second_token = create_access_token(str(second_user.id))
+    second_token = await issue_access_for_user(database, second_user.id)
     second_headers = {"Authorization": f"Bearer {second_token}"}
     endpoint = f"/movies/{movie_id}/rating"
 
@@ -1933,8 +1930,6 @@ async def test_another_user_cannot_update_or_delete_review(
     review_id = first_response.json()["id"]
     review_url = f"/reviews/{review_id}"
 
-    from app.core.tokens import create_access_token
-
     async with database.sessions() as session, session.begin():
         second_user = User(
             username="second_reviewer",
@@ -1943,7 +1938,7 @@ async def test_another_user_cannot_update_or_delete_review(
         )
         session.add(second_user)
 
-    second_token = create_access_token(str(second_user.id))
+    second_token = await issue_access_for_user(database, second_user.id)
     second_headers = {"Authorization": f"Bearer {second_token}"}
 
     patch_response = await client.patch(
@@ -2032,8 +2027,6 @@ async def test_friend_can_read_private_watchlist_after_acceptance(
     list_endpoint = f"/users/{owner_username}/movies"
     list_params = {"list_type": list_type}
 
-    from app.core.tokens import create_access_token
-
     async with database.sessions() as session, session.begin():
         profile = Profile(user_id=owner_id, is_private=True)
         session.add(profile)
@@ -2044,7 +2037,7 @@ async def test_friend_can_read_private_watchlist_after_acceptance(
         )
         session.add(friend)
 
-    second_token = create_access_token(str(friend.id))
+    second_token = await issue_access_for_user(database, friend.id)
     second_headers = {"Authorization": f"Bearer {second_token}"}
 
     add_response = await client.post(
@@ -2106,3 +2099,23 @@ async def test_friend_can_read_private_watchlist_after_acceptance(
     assert removed_status.json() == {"status": "none"}
     revoked = await client.get(list_endpoint, params=list_params, headers=second_headers)
     assert revoked.status_code == 404
+
+
+async def issue_access_for_user(database, user_id):
+    from app.core.tokens import (
+        create_access_token,
+        create_refresh_token,
+        hash_refresh_token,
+    )
+
+    session_id = uuid4()
+    async with database.sessions() as session:
+        await session.execute(
+            update(User).where(User.id == user_id).values(
+                auth_session_id=session_id,
+                refresh_token_hash=hash_refresh_token(create_refresh_token()),
+                refresh_token_expires_at=datetime.now(UTC) + timedelta(days=7),
+            )
+        )
+        await session.commit()
+    return create_access_token(str(user_id), str(session_id))

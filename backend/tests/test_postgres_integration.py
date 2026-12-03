@@ -1,25 +1,34 @@
 import asyncio
 import os
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
+from hashlib import sha256
+from http.cookies import SimpleCookie
+from io import BytesIO
+from itertools import count
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
+from PIL import Image
 from pydantic import SecretStr
 from sqlalchemy import select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.db.models import (
     Base,
     Critic,
     CriticReview,
     CriticSource,
+    ExternalSyncState,
     Friendship,
     Genre,
     Movie,
@@ -32,6 +41,8 @@ from app.db.models import (
 )
 from app.integrations.tmdb import open_tmdb_client
 
+REFRESH_COOKIE = "movie_service_refresh_token"
+SESSION_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
 TEST_DATABASE_URL = os.getenv("MOVIE_SERVICE_TEST_DATABASE_URL")
 pytestmark = [
     pytest.mark.skipif(
@@ -198,7 +209,7 @@ async def catalog_tied_pages(database):
             for movie_id in reversed(dated_ids + undated_ids)
         )
         await session.commit()
-    return SimpleNamespace(expected_ids=dated_ids + undated_ids)
+    return SimpleNamespace(dated_ids=dated_ids, undated_ids=undated_ids)
 
 
 @pytest_asyncio.fixture(loop_scope="module")
@@ -592,6 +603,204 @@ async def test_login_and_me(client, identifier):
     assert set(result.json()) == {"id", "username", "email", "role"}
     assert result.json()["role"] == "user"
     assert result.json()["username"] == "student_1"
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def registered_login(client):
+    account = registration()
+    response = await client.post("/auth/register", json=account)
+    assert response.status_code == 201
+    return {"identifier": account["username"], "password": account["password"]}
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+async def test_login_sets_refresh_cookie_and_stores_only_its_hash(
+    client, database, registered_login, scheme
+):
+    login = await client.post(f"{scheme}://test/auth/login", json=registered_login)
+
+    assert login.status_code == 200
+    assert login.headers["Cache-Control"] == "no-store"
+    cookies = SimpleCookie(login.headers["Set-Cookie"])
+    cookie = cookies[REFRESH_COOKIE]
+    assert cookie["httponly"]
+    assert bool(cookie["secure"]) == (scheme == "https")
+    assert cookie["samesite"].lower() == "strict"
+    assert cookie["path"] == "/"
+    assert cookie["max-age"] == str(7 * 24 * 60 * 60)
+    assert len(cookie.value) == 43
+    assert cookie.value not in login.text
+
+    async with database.sessions() as session:
+        user = await session.scalar(select(User))
+        assert user.refresh_token_hash == sha256(cookie.value.encode()).hexdigest()
+        assert user.refresh_token_expires_at > datetime.now(UTC)
+
+
+async def test_refresh_restores_session_without_access_token(
+    client, database, registered_login
+):
+    login = await client.post("/auth/login", json=registered_login)
+    assert login.status_code == 200
+    assert (await client.get("/auth/me")).status_code == 401
+    assert (await client.post("/auth/refresh")).status_code == 403
+    async with database.sessions() as session:
+        expires_at = await session.scalar(select(User.refresh_token_expires_at))
+
+    refreshed = await client.post("/auth/refresh", headers=SESSION_HEADERS)
+
+    assert refreshed.status_code == 200
+    assert refreshed.headers["Cache-Control"] == "no-store"
+    assert "Set-Cookie" not in refreshed.headers
+    access_token = refreshed.json()["access_token"]
+    assert refreshed.json()["token_type"] == "bearer"
+    me = await client.get(
+        "/auth/me", headers={"Authorization": f"Bearer {access_token}"}
+    )
+    assert me.status_code == 200
+    assert me.json()["username"] == registered_login["identifier"]
+    async with database.sessions() as session:
+        assert await session.scalar(select(User.refresh_token_expires_at)) == expires_at
+
+
+async def test_refresh_rejects_expired_cookie(client, database, registered_login):
+    login = await client.post("/auth/login", json=registered_login)
+    assert login.status_code == 200
+    assert client.cookies.get(REFRESH_COOKIE)
+    async with database.sessions() as session, session.begin():
+        user = await session.scalar(select(User))
+        user.refresh_token_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    refreshed = await client.post("/auth/refresh", headers=SESSION_HEADERS)
+
+    assert refreshed.status_code == 401
+    assert "access_token" not in refreshed.json()
+
+
+async def test_logout_clears_cookie_and_revokes_refresh_token(
+    client, database, registered_login
+):
+    login = await client.post("/auth/login", json=registered_login)
+    assert login.status_code == 200
+    refresh_token = client.cookies[REFRESH_COOKIE]
+    assert (await client.post("/auth/logout")).status_code == 403
+    assert client.cookies[REFRESH_COOKIE] == refresh_token
+
+    logout = await client.post("/auth/logout", headers=SESSION_HEADERS)
+
+    assert logout.status_code == 204
+    assert logout.content == b""
+    assert logout.headers["Cache-Control"] == "no-store"
+    deleted_cookie = SimpleCookie(logout.headers["Set-Cookie"])[REFRESH_COOKIE]
+    assert deleted_cookie["max-age"] == "0"
+    assert deleted_cookie["path"] == "/"
+    assert REFRESH_COOKIE not in client.cookies
+    async with database.sessions() as session:
+        user = await session.scalar(select(User))
+        assert user.refresh_token_hash is None
+        assert user.refresh_token_expires_at is None
+
+    replay = await client.post(
+        "/auth/refresh",
+        headers={**SESSION_HEADERS, "Cookie": f"{REFRESH_COOKIE}={refresh_token}"},
+    )
+    assert replay.status_code == 401
+    assert (await client.post("/auth/logout", headers=SESSION_HEADERS)).status_code == 204
+
+
+async def test_second_login_revokes_previous_refresh_cookie(
+    client, database, registered_login
+):
+    first_login = await client.post("/auth/login", json=registered_login)
+    assert first_login.status_code == 200
+    first_cookie = client.cookies[REFRESH_COOKIE]
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=database.app), base_url="http://test"
+    ) as second_client:
+        second_login = await second_client.post("/auth/login", json=registered_login)
+        assert second_login.status_code == 200
+        assert second_client.cookies[REFRESH_COOKIE] != first_cookie
+
+        stale = await client.post("/auth/refresh", headers=SESSION_HEADERS)
+        fresh = await second_client.post("/auth/refresh", headers=SESSION_HEADERS)
+
+    assert stale.status_code == 401
+    assert "access_token" not in stale.json()
+    assert fresh.status_code == 200
+    assert fresh.json()["access_token"]
+
+
+async def test_refresh_rejects_inactive_user(client, database, registered_login):
+    login = await client.post("/auth/login", json=registered_login)
+    assert login.status_code == 200
+    assert client.cookies.get(REFRESH_COOKIE)
+    async with database.sessions() as session, session.begin():
+        user = await session.scalar(select(User))
+        assert user.refresh_token_expires_at > datetime.now(UTC)
+        user.is_active = False
+
+    refreshed = await client.post("/auth/refresh", headers=SESSION_HEADERS)
+
+    assert refreshed.status_code == 401
+    assert "access_token" not in refreshed.json()
+
+
+async def test_me_rejects_refresh_token_as_bearer(client, registered_login):
+    login = await client.post("/auth/login", json=registered_login)
+    assert login.status_code == 200
+    refresh_token = client.cookies[REFRESH_COOKIE]
+
+    me = await client.get(
+        "/auth/me", headers={"Authorization": f"Bearer {refresh_token}"}
+    )
+
+    assert me.status_code == 401
+    assert me.headers["WWW-Authenticate"] == "Bearer"
+    assert "id" not in me.json()
+    refreshed = await client.post("/auth/refresh", headers=SESSION_HEADERS)
+    assert refreshed.status_code == 200
+
+
+async def test_logout_with_old_refresh_cookie_preserves_new_session(
+    client, database, registered_login
+):
+    first_login = await client.post("/auth/login", json=registered_login)
+    assert first_login.status_code == 200
+    old_cookie = client.cookies[REFRESH_COOKIE]
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=database.app), base_url="http://test"
+    ) as second_client:
+        second_login = await second_client.post("/auth/login", json=registered_login)
+        assert second_login.status_code == 200
+        new_cookie = second_client.cookies[REFRESH_COOKIE]
+        assert new_cookie != old_cookie
+
+        logout = await client.post("/auth/logout", headers=SESSION_HEADERS)
+        assert logout.status_code == 204
+        assert REFRESH_COOKIE not in client.cookies
+        assert second_client.cookies[REFRESH_COOKIE] == new_cookie
+        refreshed = await second_client.post("/auth/refresh", headers=SESSION_HEADERS)
+
+    assert refreshed.status_code == 200
+    assert refreshed.json()["access_token"]
+
+
+async def test_logout_immediately_revokes_existing_access_token(client, registered_login):
+    login = await client.post("/auth/login", json=registered_login)
+    assert login.status_code == 200
+    access_token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {access_token}"}
+    assert (await client.get("/auth/me", headers=headers)).status_code == 200
+    logout = await client.post("/auth/logout", headers=SESSION_HEADERS)
+    assert logout.status_code == 204
+    assert REFRESH_COOKIE not in client.cookies
+
+    me = await client.get("/auth/me", headers=headers)
+
+    assert me.status_code == 401
+    assert me.headers["WWW-Authenticate"] == "Bearer"
 
 
 async def test_inactive_user_and_wrong_credentials_are_rejected(client, database):
@@ -1206,6 +1415,173 @@ async def test_admin_can_manage_public_and_hidden_critic_reviews(
     assert (await client.get(public_endpoint)).json()["results"] == []
 
 
+@pytest_asyncio.fixture(loop_scope="module")
+async def critic_admin_headers(database):
+    async with database.sessions() as session, session.begin():
+        admin = User(
+            username="critic_admin",
+            email="critic_admin@example.com",
+            hashed_password="test-only",
+            role="admin",
+        )
+        session.add(admin)
+        await session.flush()
+    token = await issue_access_for_user(database, admin.id)
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def critic_review_payload(records):
+    _, movie_id = records
+    return {
+        "movie_id": movie_id,
+        "source_name": "Review source",
+        "critic_name": "First critic",
+        "language": "ru",
+        "external_url": "https://example.com/published",
+        "excerpt": "Published excerpt",
+    }
+
+
+async def test_critic_review_creation_requires_admin(
+    client, database, rating_headers, critic_review_payload
+):
+    response = await client.post(
+        "/admin/critic-reviews", headers=rating_headers, json=critic_review_payload
+    )
+
+    assert response.status_code == 403
+    async with database.sessions() as session:
+        assert await session.scalar(select(CriticReview.id)) is None
+
+
+async def test_critic_review_deletion_requires_admin(
+    client, rating_headers, critic_admin_headers, critic_review_payload
+):
+    created = await client.post(
+        "/admin/critic-reviews", headers=critic_admin_headers, json=critic_review_payload
+    )
+    assert created.status_code == 201
+    review_id = created.json()["id"]
+
+    deleted = await client.delete(
+        f"/admin/critic-reviews/{review_id}", headers=rating_headers
+    )
+
+    assert deleted.status_code == 403
+    movie_id = critic_review_payload["movie_id"]
+    public = await client.get(f"/movies/{movie_id}/critic-reviews")
+    assert public.status_code == 200
+    assert [review["id"] for review in public.json()["results"]] == [review_id]
+
+
+async def test_critic_review_rejects_normalized_duplicate_across_movies(
+    client, database, critic_admin_headers, critic_review_payload
+):
+    async with database.sessions() as session, session.begin():
+        second_movie = Movie(tmdb_id=12346, title="Second movie")
+        session.add(second_movie)
+        await session.flush()
+    url = "/admin/critic-reviews"
+    first = await client.post(
+        url, headers=critic_admin_headers, json=critic_review_payload
+    )
+    assert first.status_code == 201
+    duplicate_payload = {
+        **critic_review_payload,
+        "movie_id": second_movie.id,
+        "source_name": "Another source",
+        "critic_name": "Another critic",
+        "external_url": "https://EXAMPLE.COM:443/published",
+    }
+
+    duplicate = await client.post(
+        url, headers=critic_admin_headers, json=duplicate_payload
+    )
+
+    assert duplicate.status_code == 409
+    async with database.sessions() as session:
+        reviews = (await session.scalars(select(CriticReview))).all()
+        assert [(review.id, review.movie_id) for review in reviews] == [
+            (first.json()["id"], critic_review_payload["movie_id"])
+        ]
+        assert (await session.scalars(select(CriticSource.name))).all() == [
+            "Review source"
+        ]
+        assert (await session.scalars(select(Critic.name))).all() == ["First critic"]
+
+
+async def test_critic_review_creation_rejects_unknown_movie(
+    client, database, critic_admin_headers, critic_review_payload
+):
+    response = await client.post(
+        "/admin/critic-reviews",
+        headers=critic_admin_headers,
+        json={**critic_review_payload, "movie_id": 2147483647},
+    )
+
+    assert response.status_code == 404
+    async with database.sessions() as session:
+        assert await session.scalar(select(CriticReview.id)) is None
+        assert await session.scalar(select(CriticSource.id)) is None
+
+
+async def test_public_critic_reviews_filter_language_and_visibility(
+    client, database, records
+):
+    _, movie_id = records
+    async with database.sessions() as session, session.begin():
+        active = CriticSource(name="Active")
+        inactive = CriticSource(name="Inactive", is_active=False)
+        session.add_all([active, inactive])
+        await session.flush()
+        for language, status, source_id, slug in (
+            ("ru", "published", active.id, "matching"),
+            ("en", "published", active.id, "other-language"),
+            ("ru", "pending", active.id, "unpublished"),
+            ("ru", "published", inactive.id, "inactive-source"),
+        ):
+            session.add(
+                CriticReview(
+                    movie_id=movie_id,
+                    source_id=source_id,
+                    language=language,
+                    moderation_status=status,
+                    external_url=f"https://example.com/{slug}",
+                    excerpt=slug,
+                )
+            )
+
+    response = await client.get(
+        f"/movies/{movie_id}/critic-reviews", params={"language": "ru"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total_results"] == 1
+    assert body["total_pages"] == 1
+    assert [(result["language"], result["excerpt"]) for result in body["results"]] == [
+        ("ru", "matching")
+    ]
+
+
+async def test_critic_review_repeated_deletion_returns_not_found(
+    client, critic_admin_headers, critic_review_payload
+):
+    created = await client.post(
+        "/admin/critic-reviews", headers=critic_admin_headers, json=critic_review_payload
+    )
+    assert created.status_code == 201
+    url = f"/admin/critic-reviews/{created.json()['id']}"
+    first = await client.delete(url, headers=critic_admin_headers)
+    assert first.status_code == 204
+    assert first.content == b""
+
+    second = await client.delete(url, headers=critic_admin_headers)
+
+    assert second.status_code == 404
+
+
 async def test_missing_foreign_key_and_cascade_delete(database, records):
     user_id, movie_id = records
     async with database.sessions() as session:
@@ -1489,8 +1865,8 @@ async def test_local_movie_read_replaces_dead_idle_connection(
 @pytest.mark.parametrize(
     "params, expected_ids",
     [
-        pytest.param({}, [11, 14, 16, 13, 12, 15, 17], id="unfiltered"),
-        pytest.param({"genre_id": 31}, [11, 14, 12, 15], id="internal-genre"),
+        pytest.param({}, [11, 14, 16, 13, 12], id="default-sort"),
+        pytest.param({"genre_id": 31}, [11, 14, 12], id="internal-genre"),
         pytest.param({"year": 1999}, [13, 12], id="whole-year"),
         pytest.param({"genre_id": 31, "year": 1999}, [12], id="both-filters"),
         pytest.param({"genre_id": 999}, [], id="unknown-genre"),
@@ -1521,10 +1897,10 @@ async def test_catalog_filters_saved_movies_without_tmdb(
     "sort, expected_ids",
     [
         ("release_date_asc", [12, 13, 16, 11, 14, 15, 17]),
-        ("release_date_desc", [11, 14, 16, 13, 12, 15, 17]),
+        ("release_date_desc", [11, 14, 16, 13, 12]),
     ],
 )
-async def test_catalog_sorts_dates_with_id_ties_and_nulls_last(
+async def test_catalog_sorts_dates_with_id_ties(
     client, catalog_sample, catalog_tmdb, sort, expected_ids
 ):
     response = await client.get("/movies", params={"sort": sort})
@@ -1540,6 +1916,95 @@ async def test_catalog_sorts_dates_with_id_ties_and_nulls_last(
     assert catalog_tmdb.upstream_requests == []
 
 
+async def test_catalog_descending_dates_include_today_and_exclude_future_and_unknown(
+    client, database, catalog_tmdb, monkeypatch
+):
+    from app.repositories import movie_repository
+
+    today = date(2026, 12, 3)
+    monkeypatch.setattr(movie_repository, "catalog_today", lambda: today)
+    release_dates = [None, today + timedelta(days=1), today - timedelta(days=1), today]
+    async with database.sessions() as session, session.begin():
+        session.add_all(
+            Movie(
+                id=movie_id,
+                tmdb_id=movie_id,
+                title=f"Movie {movie_id}",
+                release_date=release_date,
+            )
+            for movie_id, release_date in enumerate(release_dates, start=1)
+        )
+
+    response = await client.get("/movies")
+
+    assert response.status_code == 200
+    assert response.json()["total_results"] == 2
+    assert [movie["id"] for movie in response.json()["results"]] == [4, 3]
+    assert catalog_tmdb.upstream_requests == []
+
+
+async def test_catalog_ranks_saved_movies_by_weighted_tmdb_rating(
+    client, database, catalog_tmdb
+):
+    ratings = [(9, 1000), (8, 2000), (8, 2000), (7.5, 10000), (10, 100), (None, None)]
+    async with database.sessions() as session, session.begin():
+        session.add_all(
+            Movie(
+                id=movie_id,
+                tmdb_id=movie_id,
+                title=f"Movie {movie_id}",
+                release_date=date(2099, 1, 1) if movie_id == 5 else None,
+                tmdb_vote_average=average,
+                tmdb_vote_count=votes,
+            )
+            for movie_id, (average, votes) in reversed(list(enumerate(ratings, start=1)))
+        )
+
+    response = await client.get("/movies", params={"sort": "rating_desc"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total_results"] == 6
+    assert [movie["id"] for movie in body["results"]] == [4, 2, 3, 1, 5, 6]
+    assert catalog_tmdb.upstream_requests == []
+
+
+async def test_catalog_rating_paginates_filtered_movies_with_stable_ties(
+    client, database, catalog_tmdb
+):
+    async with database.sessions() as session, session.begin():
+        session.add_all(
+            Movie(
+                id=movie_id,
+                tmdb_id=movie_id,
+                title=f"Featured {movie_id}",
+                tmdb_vote_average=8,
+                tmdb_vote_count=2000,
+            )
+            for movie_id in range(21, 0, -1)
+        )
+        session.add(
+            Movie(
+                id=22,
+                tmdb_id=22,
+                title="Other",
+                tmdb_vote_average=10,
+                tmdb_vote_count=10000,
+            )
+        )
+
+    params = {"sort": "rating_desc", "q": "featured"}
+    for page, expected_ids in [(1, list(range(1, 21))), (2, [21]), (3, [])]:
+        response = await client.get("/movies", params={**params, "page": page})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["page"] == page
+        assert body["total_results"] == 21
+        assert body["total_pages"] == 2
+        assert [movie["id"] for movie in body["results"]] == expected_ids
+    assert catalog_tmdb.upstream_requests == []
+
+
 @pytest.mark.parametrize("page", [2, 2147483647])
 async def test_catalog_out_of_range_page_preserves_filtered_totals(
     client, catalog_sample, catalog_tmdb, page
@@ -1550,7 +2015,7 @@ async def test_catalog_out_of_range_page_preserves_filtered_totals(
     assert response.json() == {
         "page": page,
         "page_size": 20,
-        "total_results": 4,
+        "total_results": 3,
         "total_pages": 1,
         "results": [],
     }
@@ -1571,7 +2036,11 @@ async def test_catalog_pagination_counts_at_page_boundaries(
 ):
     async with database.sessions() as session:
         session.add_all(
-            Movie(tmdb_id=3000 + index, title=f"Фильм {index}")
+            Movie(
+                tmdb_id=3000 + index,
+                title=f"Фильм {index}",
+                release_date=date(2000, 1, 1),
+            )
             for index in range(movie_count)
         )
         await session.commit()
@@ -1666,9 +2135,11 @@ async def test_catalog_keeps_stable_order_across_page_boundary(
 
     expected_status = 200
     expected_page_size = 20
-    expected_total_results = 24
     expected_total_pages = 2
-    expected_ids = catalog_tied_pages.expected_ids
+    expected_ids = catalog_tied_pages.dated_ids
+    if sort == "release_date_asc":
+        expected_ids = expected_ids + catalog_tied_pages.undated_ids
+    expected_total_results = len(expected_ids)
     expected_first_page_ids = expected_ids[:expected_page_size]
     expected_second_page_ids = expected_ids[expected_page_size:]
     expected_upstream_requests = []
@@ -2119,3 +2590,1193 @@ async def issue_access_for_user(database, user_id):
         )
         await session.commit()
     return create_access_token(str(user_id), str(session_id))
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def filtered_movie_lists(database, records):
+    user_id, _ = records
+    async with database.sessions() as session, session.begin():
+        drama = Genre(tmdb_id=18, name="Drama")
+        comedy = Genre(tmdb_id=35, name="Comedy")
+        matches = [
+            Movie(tmdb_id=3000 + number, title=f"Orbit {number}")
+            for number in range(1, 22)
+        ]
+        wrong_title = Movie(tmdb_id=3101, title="Comet")
+        wrong_genre = Movie(tmdb_id=3102, title="Orbit Comedy")
+        movies = [*matches, wrong_title, wrong_genre]
+        session.add_all([drama, comedy, *movies])
+        await session.flush()
+        session.add_all(
+            MovieGenre(
+                movie_id=movie.id,
+                genre_id=comedy.id if movie is wrong_genre else drama.id,
+            )
+            for movie in movies
+        )
+        session.add_all(
+            UserMovieEntry(user_id=user_id, movie_id=movie.id, list_type=list_type)
+            for movie in movies
+            for list_type in ("watched", "watchlist")
+        )
+    return SimpleNamespace(
+        genre_id=drama.id,
+        matching_ids=sorted((movie.id for movie in matches), reverse=True),
+        extra_match_id=wrong_genre.id,
+    )
+
+
+@pytest.mark.parametrize("list_type", ["watched", "watchlist"])
+async def test_personal_list_search_is_case_insensitive(
+    client, rating_headers, filtered_movie_lists, list_type
+):
+    response = await client.get(
+        "/users/reviewer/movies",
+        headers=rating_headers,
+        params={"list_type": list_type, "q": "  bIt CoMe  "},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total_results"] == 1
+    assert [movie["id"] for movie in body["results"]] == [
+        filtered_movie_lists.extra_match_id
+    ]
+
+
+async def test_personal_list_combines_search_and_genre_before_pagination(
+    client, rating_headers, filtered_movie_lists
+):
+    query = {
+        "list_type": "watched",
+        "q": "orbit",
+        "genre_id": filtered_movie_lists.genre_id,
+    }
+    expected_ids = filtered_movie_lists.matching_ids
+    for page, page_ids in [(1, expected_ids[:20]), (2, expected_ids[20:]), (3, [])]:
+        response = await client.get(
+            "/users/reviewer/movies",
+            headers=rating_headers,
+            params={**query, "page": page},
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["page"] == page
+        assert body["total_results"] == 21
+        assert body["total_pages"] == 2
+        assert [movie["id"] for movie in body["results"]] == page_ids
+
+
+async def test_favorites_reject_search_and_genre_filters(client, rating_headers):
+    for filters in ({"q": "orbit"}, {"genre_id": 1}):
+        response = await client.get(
+            "/users/reviewer/movies",
+            headers=rating_headers,
+            params={"list_type": "favorite", **filters},
+        )
+        assert response.status_code == 422
+
+
+async def test_catalog_genres_only_include_linked_genres_once_in_order(
+    client, database, catalog_tmdb
+):
+    async with database.sessions() as session, session.begin():
+        session.add_all(
+            [
+                Movie(id=1, tmdb_id=401, title="First movie"),
+                Movie(id=2, tmdb_id=402, title="Second movie"),
+                Genre(id=1, tmdb_id=18, name="Drama"),
+                Genre(id=2, tmdb_id=35, name="Comedy"),
+                Genre(id=3, tmdb_id=36, name="Comedy"),
+                Genre(id=4, tmdb_id=99, name="Unused"),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            MovieGenre(movie_id=movie_id, genre_id=genre_id)
+            for movie_id, genre_id in [(1, 1), (2, 1), (1, 3), (2, 2)]
+        )
+
+    response = await client.get("/movies/genres")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"id": 2, "tmdb_id": 35, "name": "Comedy"},
+        {"id": 3, "tmdb_id": 36, "name": "Comedy"},
+        {"id": 1, "tmdb_id": 18, "name": "Drama"},
+    ]
+    assert catalog_tmdb.upstream_requests == []
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def avatar_profile(database, records, rating_headers, monkeypatch, tmp_path):
+    from app.api import users
+    from app.services import avatar_service
+
+    monkeypatch.setattr(users, "AVATAR_DIRECTORY", tmp_path)
+    monkeypatch.setattr(avatar_service, "AVATAR_DIRECTORY", tmp_path)
+    user_id, _ = records
+    async with database.sessions() as session, session.begin():
+        session.add(Profile(user_id=user_id))
+    return SimpleNamespace(
+        user_id=user_id,
+        headers=rating_headers,
+        directory=tmp_path,
+        upload=avatar_image_upload("PNG"),
+    )
+
+
+def avatar_image_upload(image_format):
+    extension = image_format.lower()
+    with Image.new("RGB", (800, 400), "blue") as image, BytesIO() as data:
+        image.save(data, format=image_format)
+        return {"file": (f"avatar.{extension}", data.getvalue(), f"image/{extension}")}
+
+
+@pytest.mark.parametrize("image_format", ["PNG", "JPEG", "WEBP"])
+async def test_avatar_upload_stores_public_jpeg_and_updates_profile(
+    client, database, avatar_profile, image_format
+):
+    response = await client.post(
+        "/users/me/avatar",
+        headers=avatar_profile.headers,
+        files=avatar_image_upload(image_format),
+    )
+
+    assert response.status_code == 200
+    avatar_url = response.json()["avatar_url"]
+    assert avatar_url.startswith("/users/avatars/")
+    async with database.sessions() as session:
+        profile = await session.get(Profile, avatar_profile.user_id)
+        assert profile.avatar_url == avatar_url
+    public = await client.get(avatar_url)
+    assert public.status_code == 200
+    assert public.headers["Content-Type"] == "image/jpeg"
+    assert public.headers["X-Content-Type-Options"] == "nosniff"
+    with Image.open(BytesIO(public.content)) as image:
+        assert image.format == "JPEG"
+        assert image.size == (512, 256)
+
+
+async def test_avatar_replacement_removes_previous_local_file(client, avatar_profile):
+    first = await client.post(
+        "/users/me/avatar", headers=avatar_profile.headers, files=avatar_profile.upload
+    )
+    assert first.status_code == 200
+    first_url = first.json()["avatar_url"]
+
+    second = await client.post(
+        "/users/me/avatar", headers=avatar_profile.headers, files=avatar_profile.upload
+    )
+
+    assert second.status_code == 200
+    second_url = second.json()["avatar_url"]
+    assert second_url != first_url
+    assert (await client.get(first_url)).status_code == 404
+    assert (await client.get(second_url)).status_code == 200
+    assert [file.stem for file in avatar_profile.directory.iterdir()] == [
+        second_url.rsplit("/", 1)[1]
+    ]
+
+
+async def test_avatar_database_failure_preserves_previous_file(
+    client, database, avatar_profile, monkeypatch
+):
+    first = await client.post(
+        "/users/me/avatar", headers=avatar_profile.headers, files=avatar_profile.upload
+    )
+    assert first.status_code == 200
+    avatar_url = first.json()["avatar_url"]
+    files_before = set(avatar_profile.directory.iterdir())
+    assert len(files_before) == 1
+    failing_commit = AsyncMock(side_effect=SQLAlchemyTimeoutError("db unavailable"))
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncSession, "commit", failing_commit)
+        failed = await client.post(
+            "/users/me/avatar",
+            headers=avatar_profile.headers,
+            files=avatar_profile.upload,
+        )
+
+    assert failed.status_code == 503
+    failing_commit.assert_awaited_once()
+    assert set(avatar_profile.directory.iterdir()) == files_before
+    assert (await client.get(avatar_url)).status_code == 200
+    async with database.sessions() as session:
+        profile = await session.get(Profile, avatar_profile.user_id)
+        assert profile.avatar_url == avatar_url
+
+
+@pytest.mark.parametrize(
+    "size, expected_status",
+    [
+        pytest.param(32, 422, id="damaged"),
+        pytest.param(5 * 1024**2 + 1, 413, id="oversized"),
+    ],
+)
+async def test_avatar_rejects_invalid_upload_without_saving(
+    client, database, avatar_profile, size, expected_status
+):
+    response = await client.post(
+        "/users/me/avatar",
+        headers=avatar_profile.headers,
+        files={"file": ("invalid.png", b"x" * size, "image/png")},
+    )
+
+    assert response.status_code == expected_status
+    assert list(avatar_profile.directory.iterdir()) == []
+    async with database.sessions() as session:
+        profile = await session.get(Profile, avatar_profile.user_id)
+        assert profile.avatar_url is None
+
+
+async def test_missing_public_avatar_returns_not_found(client, avatar_profile):
+    response = await client.get(f"/users/avatars/{uuid4()}")
+
+    assert response.status_code == 404
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def nyt_movie(database):
+    async with database.sessions() as session, session.begin():
+        movie = Movie(
+            tmdb_id=601,
+            title="Орбита",
+            original_title="The Orbit",
+            release_date=date(2020, 4, 8),
+        )
+        session.add(movie)
+        await session.flush()
+    return movie
+
+
+@pytest.fixture
+def nyt_article():
+    return {
+        "_id": "nyt://article/1",
+        "web_url": "https://www.nytimes.com/movies/orbit.html?source=archive",
+        "headline": {"main": "Orbit review"},
+        "byline": {"original": "By Alex Critic"},
+        "abstract": "An excerpt from the review",
+        "pub_date": "2020-04-08T12:00:00Z",
+        "section_name": "Movies",
+        "type_of_material": "Review",
+        "keywords": [{"name": "title", "value": "Orbit, The (2020) (Movie)"}],
+    }
+
+
+@pytest.fixture
+def nyt_archive(monkeypatch):
+    from app.services import nyt_import_service
+
+    search_reviews = AsyncMock(return_value=[])
+
+    @asynccontextmanager
+    async def open_client():
+        yield SimpleNamespace(search_reviews=search_reviews)
+
+    monkeypatch.setattr(nyt_import_service, "open_nyt_client", open_client)
+    return search_reviews
+
+
+async def test_nyt_archive_saves_matching_review_and_marks_movie_scanned(
+    client, database, nyt_movie, nyt_article, nyt_archive
+):
+    from app.services.nyt_catalog_service import sync_next_nyt_movie
+
+    nyt_archive.return_value = [nyt_article]
+
+    assert await sync_next_nyt_movie() == 1
+
+    nyt_archive.assert_awaited_once_with("The Orbit", year=2020, page=0)
+    async with database.sessions() as session:
+        scanned = await session.get(Movie, nyt_movie.id)
+        assert scanned.nyt_scanned is True
+        review = await session.scalar(select(CriticReview))
+        assert review.external_id == nyt_article["_id"]
+    response = await client.get(f"/movies/{nyt_movie.id}/critic-reviews")
+    assert response.status_code == 200
+    [review] = response.json()["results"]
+    assert review["source"]["name"] == "The New York Times"
+    assert review["critic"]["name"] == "Alex Critic"
+    assert review["language"] == "en"
+    assert review["excerpt"] == nyt_article["abstract"]
+    assert review["external_url"] == nyt_article["web_url"].split("?")[0]
+
+
+async def test_nyt_archive_marks_empty_result_and_does_not_rescan(
+    database, nyt_movie, nyt_archive
+):
+    from app.services.nyt_catalog_service import sync_next_nyt_movie
+
+    assert await sync_next_nyt_movie() == 0
+    async with database.sessions() as session:
+        scanned = await session.get(Movie, nyt_movie.id)
+        assert scanned.nyt_scanned is True
+        assert await session.scalar(select(CriticReview.id)) is None
+    nyt_archive.assert_awaited()
+    nyt_archive.reset_mock()
+
+    assert await sync_next_nyt_movie() == 0
+    nyt_archive.assert_not_awaited()
+
+
+async def test_nyt_archive_defers_movie_without_release_date(
+    database, nyt_movie, nyt_archive
+):
+    from app.services.nyt_catalog_service import sync_next_nyt_movie
+
+    async with database.sessions() as session, session.begin():
+        movie = await session.get(Movie, nyt_movie.id)
+        movie.release_date = None
+
+    assert await sync_next_nyt_movie() == 0
+
+    nyt_archive.assert_not_awaited()
+    async with database.sessions() as session:
+        movie = await session.get(Movie, nyt_movie.id)
+        assert movie.nyt_scanned is False
+
+
+async def test_nyt_archive_retries_movie_after_failed_search(
+    database, nyt_movie, nyt_article, nyt_archive
+):
+    from app.services.nyt_catalog_service import (
+        run_nyt_catalog_sync,
+        sync_next_nyt_movie,
+    )
+
+    nyt_archive.side_effect = HTTPException(502, "NYT temporarily unavailable")
+
+    await run_nyt_catalog_sync()
+
+    nyt_archive.assert_awaited_once()
+    async with database.sessions() as session:
+        movie = await session.get(Movie, nyt_movie.id)
+        assert movie.nyt_scanned is False
+        assert await session.scalar(select(CriticReview.id)) is None
+
+    nyt_archive.side_effect = None
+    nyt_archive.return_value = [nyt_article]
+    assert await sync_next_nyt_movie() == 1
+    async with database.sessions() as session:
+        movie = await session.get(Movie, nyt_movie.id)
+        assert movie.nyt_scanned is True
+
+
+async def test_nyt_archive_skips_review_already_present_in_database(
+    database, nyt_movie, nyt_article, nyt_archive
+):
+    from app.services.nyt_catalog_service import sync_next_nyt_movie
+    from app.services.nyt_import_service import import_nyt_reviews
+
+    nyt_archive.return_value = [nyt_article]
+    async with database.sessions() as session:
+        imported = await import_nyt_reviews(session, [nyt_movie.id])
+        assert imported.imported == 1
+        review_id = await session.scalar(select(CriticReview.id))
+
+    assert await sync_next_nyt_movie() == 0
+
+    async with database.sessions() as session:
+        assert (await session.scalars(select(CriticReview.id))).all() == [review_id]
+        movie = await session.get(Movie, nyt_movie.id)
+        assert movie.nyt_scanned is True
+
+
+async def test_nyt_archive_skips_ambiguous_match_across_catalog(
+    database, nyt_movie, nyt_article, nyt_archive
+):
+    from app.services.nyt_catalog_service import sync_next_nyt_movie
+
+    async with database.sessions() as session, session.begin():
+        another = Movie(
+            tmdb_id=602,
+            title="Другая орбита",
+            original_title="Orbit",
+            release_date=date(2021, 4, 8),
+        )
+        session.add(another)
+        await session.flush()
+    nyt_article["keywords"] = [{"name": "title", "value": "Orbit (Movie)"}]
+    nyt_archive.return_value = [nyt_article]
+
+    assert await sync_next_nyt_movie() == 0
+
+    nyt_archive.assert_awaited()
+    async with database.sessions() as session:
+        assert await session.scalar(select(CriticReview.id)) is None
+        first = await session.get(Movie, nyt_movie.id)
+        second = await session.get(Movie, another.id)
+        assert first.nyt_scanned is True
+        assert second.nyt_scanned is False
+
+
+async def test_movie_rating_aggregate_rounds_to_two_decimals(client, database, records):
+    _, movie_id = records
+    async with database.sessions() as session, session.begin():
+        voters = [
+            User(
+                username=f"voter_{number}",
+                email=f"voter_{number}@example.com",
+                hashed_password="test-only",
+            )
+            for number in range(3)
+        ]
+        session.add_all(voters)
+        await session.flush()
+        session.add_all(
+            Rating(user_id=voter.id, movie_id=movie_id, score=score)
+            for voter, score in zip(voters, (8, 8, 7), strict=True)
+        )
+
+    response = await client.get(f"/movies/{movie_id}")
+
+    assert response.status_code == 200
+    assert response.json()["average_rating"] == 7.67
+    assert response.json()["ratings_count"] == 3
+
+
+async def test_private_profile_rating_contributes_without_revealing_the_voter(
+    client, database, records, rating_headers
+):
+    user_id, movie_id = records
+    async with database.sessions() as session, session.begin():
+        session.add(Profile(user_id=user_id, is_private=True))
+    rated = await client.put(
+        f"/movies/{movie_id}/rating", headers=rating_headers, json={"score": 9}
+    )
+    assert rated.status_code == 200
+
+    public = await client.get(f"/movies/{movie_id}")
+    hidden = await client.get("/users/reviewer/ratings")
+    missing = await client.get("/users/missing_user/ratings")
+
+    assert public.status_code == 200
+    assert public.json()["average_rating"] == 9
+    assert public.json()["ratings_count"] == 1
+    assert "reviewer" not in public.text
+    assert str(user_id) not in public.text
+    assert hidden.status_code == missing.status_code == 404
+    assert hidden.json() == missing.json()
+
+
+async def test_movie_import_persists_original_tmdb_rating_on_cached_card(
+    client, database, catalog_tmdb, tmdb_details_payload
+):
+    tmdb_details_payload.update(vote_average=7.325, vote_count=1450)
+    catalog_tmdb.use_upstream(lambda request: httpx.Response(200, json=tmdb_details_payload))
+
+    opened = await client.get("/movies/tmdb/603")
+
+    assert opened.status_code == 200
+    movie_id = opened.json()["id"]
+    async with database.sessions() as session:
+        movie = await session.get(Movie, movie_id)
+        assert float(movie.tmdb_vote_average) == 7.325
+        assert movie.tmdb_vote_count == 1450
+        assert movie.tmdb_rating_updated_at is not None
+    cached = await client.get(f"/movies/{movie_id}")
+    assert cached.status_code == 200
+    assert cached.json() == opened.json()
+    assert cached.json()["tmdb_vote_average"] == 7.325
+    assert cached.json()["tmdb_vote_count"] == 1450
+    assert cached.json()["average_rating"] is None
+    assert len(catalog_tmdb.upstream_requests) == 1
+
+
+@pytest.mark.parametrize("list_type", ["watchlist", "watched", "favorite"])
+async def test_guest_cannot_add_movie_or_alter_saved_entries(
+    client, database, records, rating_headers, list_type
+):
+    user_id, movie_id = records
+    endpoint = f"/movies/{movie_id}/lists"
+    existing = await client.post(endpoint, headers=rating_headers, json={"list_type": "watched"})
+    assert existing.status_code == 201
+
+    denied = await client.post(endpoint, json={"list_type": list_type})
+
+    assert denied.status_code == 401
+    async with database.sessions() as session:
+        entries = (await session.scalars(select(UserMovieEntry))).all()
+        assert [(entry.user_id, entry.movie_id, entry.list_type) for entry in entries] == [
+            (user_id, movie_id, "watched")
+        ]
+
+
+@pytest.mark.parametrize("text_value", ["", " \t\n", "review\x00text"])
+async def test_user_review_creation_rejects_invalid_text(
+    client, database, records, rating_headers, text_value
+):
+    _, movie_id = records
+    response = await client.post(
+        f"/movies/{movie_id}/reviews",
+        headers=rating_headers,
+        json={"text": text_value},
+    )
+
+    assert response.status_code == 422
+    assert any(error["loc"] == ["body", "text"] for error in response.json()["detail"])
+    async with database.sessions() as session:
+        assert await session.scalar(select(UserReview.id)) is None
+
+
+async def test_guest_cannot_publish_user_review(client, database, records):
+    _, movie_id = records
+    response = await client.post(f"/movies/{movie_id}/reviews", json={"text": "Guest review"})
+
+    assert response.status_code == 401
+    async with database.sessions() as session:
+        assert await session.scalar(select(UserReview.id)) is None
+
+
+async def test_public_user_reviews_paging_has_stable_order_and_totals(
+    client, database, records
+):
+    _, movie_id = records
+    async with database.sessions() as session, session.begin():
+        authors = [
+            User(username=f"author_{i}", email=f"author_{i}@example.com", hashed_password="test-only")
+            for i in range(11)
+        ]
+        session.add_all(authors)
+        await session.flush()
+        reviews = [
+            UserReview(user_id=author.id, movie_id=movie_id, text=f"Review {i}")
+            for i, author in enumerate(authors)
+        ]
+        session.add_all(reviews)
+        await session.flush()
+    review_ids = sorted((review.id for review in reviews), reverse=True)
+
+    for page, expected_ids in [(1, review_ids[:10]), (2, review_ids[10:]), (3, [])]:
+        response = await client.get(f"/movies/{movie_id}/reviews", params={"page": page})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["page"] == page
+        assert body["total_results"] == 11
+        assert body["total_pages"] == 2
+        assert [review["id"] for review in body["results"]] == expected_ids
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def profile_relationship_users(database, records, rating_headers):
+    owner_id, movie_id = records
+    async with database.sessions() as session, session.begin():
+        other = User(username="other_user", email="other@example.com", hashed_password="test-only")
+        session.add(other)
+        session.add(Profile(user_id=owner_id, display_name="Original name", bio="Private bio"))
+        await session.flush()
+        session.add(Profile(user_id=other.id, display_name="Other name"))
+    other_token = await issue_access_for_user(database, other.id)
+    return SimpleNamespace(
+        owner_id=owner_id,
+        movie_id=movie_id,
+        owner_headers=rating_headers,
+        other_headers={"Authorization": f"Bearer {other_token}"},
+    )
+
+
+async def test_owner_reads_and_edits_only_own_profile(client, profile_relationship_users):
+    users = profile_relationship_users
+    own = await client.get("/users/reviewer", headers=users.owner_headers)
+    assert own.status_code == 200
+    assert own.json()["display_name"] == "Original name"
+    assert own.json()["bio"] == "Private bio"
+
+    edited = await client.patch(
+        "/users/me/profile", headers=users.owner_headers, json={"display_name": "Updated"}
+    )
+
+    assert edited.status_code == 200
+    public = await client.get("/users/reviewer")
+    assert public.status_code == 200
+    assert public.json()["display_name"] == "Updated"
+    assert public.json()["bio"] == "Private bio"
+    other = await client.get("/users/other_user")
+    assert other.status_code == 200
+    assert other.json()["display_name"] == "Other name"
+
+
+async def test_private_profile_only_exposes_username_and_avatar(client, profile_relationship_users):
+    users = profile_relationship_users
+    closed = await client.patch(
+        "/users/me/profile", headers=users.owner_headers, json={"is_private": True}
+    )
+    assert closed.status_code == 200
+    assert closed.json()["is_private"] is True
+
+    for headers in ({}, users.other_headers):
+        limited = await client.get("/users/reviewer", headers=headers)
+        assert limited.status_code == 200
+        assert limited.json() == {"username": "reviewer", "avatar_url": None}
+    owned = await client.get("/users/reviewer", headers=users.owner_headers)
+    assert owned.status_code == 200
+    assert owned.json()["bio"] == "Private bio"
+    reopened = await client.patch(
+        "/users/me/profile", headers=users.owner_headers, json={"is_private": False}
+    )
+    assert reopened.status_code == 200
+    assert (await client.get("/users/reviewer")).json()["bio"] == "Private bio"
+
+
+@pytest.mark.parametrize("section", ["ratings", "reviews"])
+async def test_private_profile_history_visible_to_owner_and_confirmed_friend(
+    client, database, profile_relationship_users, section
+):
+    users = profile_relationship_users
+    async with database.sessions() as session, session.begin():
+        profile = await session.get(Profile, users.owner_id)
+        profile.is_private = True
+        session.add_all([
+            Rating(user_id=users.owner_id, movie_id=users.movie_id, score=8),
+            UserReview(user_id=users.owner_id, movie_id=users.movie_id, text="Private history"),
+        ])
+    endpoint = f"/users/reviewer/{section}"
+    owned = await client.get(endpoint, headers=users.owner_headers)
+    assert owned.status_code == 200
+    assert owned.json()["total_results"] == 1
+    request = await client.post(
+        f"/friends/requests/{users.owner_id}", headers=users.other_headers
+    )
+    assert request.status_code == 201
+    request_id = request.json()["id"]
+    pending = await client.get(endpoint, headers=users.other_headers)
+    missing = await client.get(f"/users/missing_user/{section}", headers=users.other_headers)
+    assert pending.status_code == missing.status_code == 404
+    assert pending.json() == missing.json()
+
+    accepted = await client.post(
+        f"/friends/requests/{request_id}/accept", headers=users.owner_headers
+    )
+    assert accepted.status_code == 200
+    shared = await client.get(endpoint, headers=users.other_headers)
+    assert shared.status_code == 200
+    assert shared.json() == owned.json()
+    guest = await client.get(endpoint)
+    assert guest.status_code == 404
+
+
+async def test_user_search_omits_viewer_and_returns_only_public_fields(
+    client, database, profile_relationship_users
+):
+    users = profile_relationship_users
+    async with database.sessions() as session, session.begin():
+        profile = await session.get(Profile, users.owner_id)
+        profile.is_private = True
+
+    response = await client.get(
+        "/users", headers=users.other_headers, params={"q": "eR"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["total_results"] == 1
+    assert response.json()["results"] == [{"username": "reviewer", "avatar_url": None}]
+
+
+async def test_only_recipient_can_reject_and_sender_can_resend(
+    client, profile_relationship_users
+):
+    users = profile_relationship_users
+    endpoint = f"/friends/requests/{users.owner_id}"
+    first = await client.post(endpoint, headers=users.other_headers)
+    assert first.status_code == 201
+    request_id = first.json()["id"]
+    for decision in ("accept", "reject"):
+        denied = await client.post(
+            f"/friends/requests/{request_id}/{decision}", headers=users.other_headers
+        )
+        assert denied.status_code == 404
+    rejected = await client.post(
+        f"/friends/requests/{request_id}/reject", headers=users.owner_headers
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "rejected"
+
+    resent = await client.post(endpoint, headers=users.other_headers)
+
+    assert resent.status_code == 201
+    assert resent.json()["id"] == request_id
+    assert resent.json()["status"] == "pending"
+    incoming = await client.get("/friends/requests", headers=users.owner_headers)
+    assert incoming.status_code == 200
+    assert [item["id"] for item in incoming.json()["results"]] == [request_id]
+
+
+async def test_admin_review_filter_excludes_other_movies_before_counting(
+    client, database, critic_admin_headers, critic_review_payload
+):
+    first_movie_id = critic_review_payload["movie_id"]
+    async with database.sessions() as session, session.begin():
+        other_movie = Movie(tmdb_id=12346, title="Another movie")
+        source = CriticSource(name="Inactive source", is_active=False)
+        session.add_all([other_movie, source])
+        await session.flush()
+        reviews = [
+            CriticReview(
+                movie_id=first_movie_id,
+                source_id=source.id,
+                language="en",
+                moderation_status="pending",
+                external_url=f"https://example.com/first/{index}",
+                excerpt="Review of first movie",
+            )
+            for index in range(11)
+        ]
+        session.add_all(reviews)
+        session.add(CriticReview(
+            movie_id=other_movie.id,
+            source_id=source.id,
+            language="en",
+            moderation_status="published",
+            external_url="https://example.com/other",
+            excerpt="Review of another movie",
+        ))
+        await session.flush()
+    ids = sorted((review.id for review in reviews), reverse=True)
+
+    for page, expected_ids in [(1, ids[:10]), (2, ids[10:])]:
+        response = await client.get(
+            "/admin/critic-reviews",
+            headers=critic_admin_headers,
+            params={"movie_id": first_movie_id, "page": page},
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total_results"] == 11
+        assert body["total_pages"] == 2
+        assert [review["id"] for review in body["results"]] == expected_ids
+
+
+def tmdb_recommendation(tmdb_id, *, adult=False):
+    return {"id": tmdb_id, "title": f"Movie {tmdb_id}", "adult": adult}
+
+
+def tmdb_recommendations_page(page, results, total_pages=1):
+    return httpx.Response(
+        200,
+        json={
+            "page": page,
+            "results": results,
+            "total_pages": total_pages,
+            "total_results": len(results) if total_pages == 1 else total_pages * 20,
+        },
+    )
+
+
+async def test_similar_movies_use_two_rank_groups_and_reload_without_saving(
+    client, database, records, catalog_tmdb, monkeypatch
+):
+    from app.services import similar_movie_service
+
+    _, movie_id = records
+    monkeypatch.setattr(
+        similar_movie_service, "sample", lambda pool, amount: pool[len(pool) - amount:]
+    )
+    monkeypatch.setattr(
+        similar_movie_service, "shuffle", lambda result: result.reverse()
+    )
+
+    def upstream(request):
+        page = int(request.url.params["page"])
+        start = (page - 1) * 20 + 1
+        movies = [
+            tmdb_recommendation(2000 + position)
+            for position in range(start, start + 20)
+        ]
+        return tmdb_recommendations_page(page, movies, total_pages=9)
+
+    catalog_tmdb.use_upstream(upstream)
+    endpoint = f"/movies/{movie_id}/similar"
+    expected_ids = list(range(2150, 2138, -1)) + [2020, 2019, 2018]
+    for _ in range(2):
+        response = await client.get(endpoint)
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        assert [movie["tmdb_id"] for movie in response.json()["results"]] == expected_ids
+
+    requests = catalog_tmdb.upstream_requests
+    assert len(requests) == 16
+    assert {request.url.path for request in requests} == {"/3/movie/12345/recommendations"}
+    for batch_start in (0, 8):
+        batch = requests[batch_start : batch_start + 8]
+        assert {int(request.url.params["page"]) for request in batch} == set(range(1, 9))
+    async with database.sessions() as session:
+        assert (await session.scalars(select(Movie.id))).all() == [movie_id]
+
+
+@pytest.mark.parametrize("candidate_count, expected_count", [(2, 2), (17, 15)])
+async def test_similar_movies_filter_and_fill_from_remaining_candidates(
+    client, records, catalog_tmdb, candidate_count, expected_count
+):
+    _, movie_id = records
+    eligible_ids = set(range(100, 100 + candidate_count))
+    results = [
+        tmdb_recommendation(12345),
+        tmdb_recommendation(9, adult=True),
+        tmdb_recommendation(100),
+        *(tmdb_recommendation(tmdb_id) for tmdb_id in sorted(eligible_ids)),
+    ]
+    catalog_tmdb.use_upstream(lambda request: tmdb_recommendations_page(1, results))
+
+    response = await client.get(f"/movies/{movie_id}/similar")
+
+    assert response.status_code == 200
+    selected_ids = [movie["tmdb_id"] for movie in response.json()["results"]]
+    assert len(selected_ids) == len(set(selected_ids)) == expected_count
+    assert set(selected_ids) <= eligible_ids
+
+
+@pytest.mark.parametrize("failure", ["upstream-error", "wrong-page"])
+async def test_similar_movies_reject_incomplete_upstream_results(
+    client, records, catalog_tmdb, failure
+):
+    _, movie_id = records
+
+    def upstream(request):
+        if request.url.params["page"] == "1":
+            return tmdb_recommendations_page(1, [tmdb_recommendation(211)], total_pages=2)
+        if failure == "upstream-error":
+            return httpx.Response(503)
+        return tmdb_recommendations_page(1, [tmdb_recommendation(212)], total_pages=2)
+
+    catalog_tmdb.use_upstream(upstream)
+
+    response = await client.get(f"/movies/{movie_id}/similar")
+
+    assert response.status_code == 502
+    assert set(response.json()) == {"detail"}
+    pages = [request.url.params["page"] for request in catalog_tmdb.upstream_requests]
+    assert pages == ["1", "2"]
+
+
+async def test_similar_movies_require_saved_source_movie(client, catalog_tmdb):
+    response = await client.get("/movies/2147483647/similar")
+
+    assert response.status_code == 404
+    assert catalog_tmdb.upstream_requests == []
+
+
+async def test_friends_list_only_contains_confirmed_connections(
+    client, profile_relationship_users
+):
+    users = profile_relationship_users
+    request_path = f"/friends/requests/{users.owner_id}"
+    pending = await client.post(request_path, headers=users.other_headers)
+    assert pending.status_code == 201
+    request_id = pending.json()["id"]
+    for status in ("pending", "rejected"):
+        if status == "rejected":
+            rejected = await client.post(
+                f"/friends/requests/{request_id}/reject", headers=users.owner_headers
+            )
+            assert rejected.status_code == 200
+        listed = await client.get("/friends", headers=users.owner_headers)
+        assert listed.status_code == 200
+        assert listed.json()["total_results"] == 0
+        assert listed.json()["results"] == []
+
+    resent = await client.post(request_path, headers=users.other_headers)
+    assert resent.status_code == 201
+    accepted = await client.post(
+        f"/friends/requests/{request_id}/accept", headers=users.owner_headers
+    )
+    assert accepted.status_code == 200
+
+    for headers, username in (
+        (users.owner_headers, "other_user"),
+        (users.other_headers, "reviewer"),
+    ):
+        friends = await client.get("/friends", headers=headers)
+        assert friends.status_code == 200
+        assert friends.json()["total_results"] == 1
+        assert [friend["username"] for friend in friends.json()["results"]] == [username]
+
+    removed = await client.delete(
+        f"/friends/{users.owner_id}", headers=users.other_headers
+    )
+    assert removed.status_code == 204
+    listed = await client.get("/friends", headers=users.owner_headers)
+    assert listed.status_code == 200
+    assert listed.json()["results"] == []
+
+
+@pytest.mark.parametrize("was_spoiler", [False, True])
+async def test_review_author_can_toggle_spoiler_without_changing_text(
+    client, records, rating_headers, was_spoiler
+):
+    _, movie_id = records
+    endpoint = f"/movies/{movie_id}/reviews"
+    created = await client.post(
+        endpoint,
+        headers=rating_headers,
+        json={"text": "Original review", "contains_spoilers": was_spoiler},
+    )
+    assert created.status_code == 201
+    original = created.json()
+
+    updated = await client.patch(
+        f"/reviews/{original['id']}",
+        headers=rating_headers,
+        json={"contains_spoilers": not was_spoiler},
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["contains_spoilers"] is not was_spoiler
+    for field in ("id", "movie_id", "text", "created_at"):
+        assert updated.json()[field] == original[field]
+    public = await client.get(endpoint)
+    assert public.status_code == 200
+    [review] = public.json()["results"]
+    assert review["id"] == original["id"]
+    assert review["contains_spoilers"] is not was_spoiler
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("source_name", "  The New York Times  "),
+        ("external_url", "https://www.nytimes.com/movies/review.html"),
+        ("original_score", 4),
+        ("score_scale", 5),
+        ("normalized_score", 80),
+        ("rating", 4),
+        ("verdict", "Recommended"),
+    ],
+)
+async def test_manual_critic_review_rejects_nyt_and_structured_ratings(
+    client, database, critic_admin_headers, critic_review_payload, field, value
+):
+    response = await client.post(
+        "/admin/critic-reviews",
+        headers=critic_admin_headers,
+        json={**critic_review_payload, field: value},
+    )
+
+    assert response.status_code == 422
+    assert any(error["loc"] == ["body", field] for error in response.json()["detail"])
+    async with database.sessions() as session:
+        assert await session.scalar(select(CriticReview.id)) is None
+        assert await session.scalar(select(CriticSource.id)) is None
+
+
+@pytest.fixture
+def nyt_http(monkeypatch):
+    from app.integrations import nyt
+    from app.services import nyt_import_service, nyt_sync_service
+
+    steady_ticks = count(start=0, step=15)
+    monkeypatch.setattr(
+        nyt, "time", SimpleNamespace(monotonic=lambda: next(steady_ticks))
+    )
+    monkeypatch.setattr(nyt, "next_request_at", 0)
+    config = nyt.NYTSettings(_env_file=None, nyt_api_key=SecretStr("local-nyt-test-key"))
+    requests = []
+
+    def use_upstream(handler):
+        def capture(request):
+            requests.append(request)
+            return handler(request)
+
+        open_client = partial(
+            nyt.open_nyt_client, config=config, transport=httpx.MockTransport(capture)
+        )
+        monkeypatch.setattr(nyt_import_service, "open_nyt_client", open_client)
+        monkeypatch.setattr(nyt_sync_service, "open_nyt_client", open_client)
+
+    def unexpected_request(request):
+        pytest.fail(f"Unexpected NYT request for {request.url.path}")
+
+    use_upstream(unexpected_request)
+    return SimpleNamespace(use_upstream=use_upstream, requests=requests)
+
+
+@pytest.fixture
+def nyt_publication_days(monkeypatch):
+    from app.services import nyt_sync_service
+
+    today = datetime(2026, 12, 3, 12, tzinfo=UTC)
+    monkeypatch.setattr(
+        nyt_sync_service, "datetime", SimpleNamespace(now=lambda tz: today.astimezone(tz))
+    )
+    return today.date() - timedelta(days=2), today.date() - timedelta(days=1)
+
+
+def nyt_publication_page(articles, total):
+    return httpx.Response(
+        200, json={"status": "OK", "response": {"docs": articles, "meta": {"hits": total}}}
+    )
+
+
+async def test_nyt_daily_import_processes_completed_days_and_scanned_movies(
+    database, nyt_movie, nyt_article, nyt_http, nyt_publication_days
+):
+    from app.repositories.sync_state_repository import NYT_SYNC_NAME
+    from app.services.nyt_sync_service import sync_new_nyt_reviews
+
+    first_day, last_day = nyt_publication_days
+    last_day_param = last_day.strftime("%Y%m%d")
+    nyt_article["pub_date"] = f"{last_day.isoformat()}T12:00:00Z"
+    async with database.sessions() as session, session.begin():
+        movie = await session.get(Movie, nyt_movie.id)
+        movie.nyt_scanned = True
+
+    def upstream(request):
+        if request.url.params["begin_date"] == last_day_param:
+            return nyt_publication_page([nyt_article], 1)
+        return nyt_publication_page([], 0)
+
+    nyt_http.use_upstream(upstream)
+
+    assert await sync_new_nyt_reviews() == 1
+    assert await sync_new_nyt_reviews() == 0
+
+    assert [
+        (
+            request.url.params["begin_date"],
+            request.url.params["end_date"],
+            request.url.params["page"],
+        )
+        for request in nyt_http.requests
+    ] == [
+        (first_day.strftime("%Y%m%d"), first_day.strftime("%Y%m%d"), "0"),
+        (last_day_param, last_day_param, "0"),
+    ]
+    async with database.sessions() as session:
+        state = await session.get(ExternalSyncState, NYT_SYNC_NAME)
+        assert state.initial_sync_date == first_day
+        assert state.last_synced_date == last_day
+        review = await session.scalar(select(CriticReview))
+        assert review.movie_id == nyt_movie.id
+        assert review.external_id == nyt_article["_id"]
+
+
+async def test_nyt_daily_retries_incomplete_day_without_duplicating_saved_page(
+    database, nyt_movie, nyt_article, nyt_http, nyt_publication_days
+):
+    from app.repositories.sync_state_repository import NYT_SYNC_NAME
+    from app.services.nyt_sync_service import (
+        run_nyt_daily_sync,
+        sync_new_nyt_reviews,
+    )
+
+    previous_day, next_day = nyt_publication_days
+    previous_param = previous_day.strftime("%Y%m%d")
+    next_param = next_day.strftime("%Y%m%d")
+    async with database.sessions() as session, session.begin():
+        session.add(
+            ExternalSyncState(
+                name=NYT_SYNC_NAME,
+                initial_sync_date=previous_day,
+                last_synced_date=previous_day,
+            )
+        )
+    nyt_article["pub_date"] = f"{next_day.isoformat()}T12:00:00Z"
+    next_article = {
+        **nyt_article,
+        "_id": "nyt://article/2",
+        "web_url": "https://www.nytimes.com/movies/orbit-second.html",
+    }
+    fail_last_page = True
+
+    def upstream(request):
+        if request.url.params["begin_date"] == previous_param:
+            return nyt_publication_page([], 0)
+        if request.url.params["page"] == "0":
+            return nyt_publication_page([nyt_article, *({} for _ in range(9))], 11)
+        if fail_last_page:
+            return httpx.Response(503)
+        return nyt_publication_page([next_article], 11)
+
+    nyt_http.use_upstream(upstream)
+
+    await run_nyt_daily_sync()
+
+    async with database.sessions() as session:
+        state = await session.get(ExternalSyncState, NYT_SYNC_NAME)
+        assert state.last_synced_date == previous_day
+        first_review = await session.scalar(select(CriticReview))
+        assert first_review.external_id == nyt_article["_id"]
+        first_review_id = first_review.id
+
+    fail_last_page = False
+    assert await sync_new_nyt_reviews() == 1
+
+    assert [
+        (request.url.params["begin_date"], request.url.params["page"])
+        for request in nyt_http.requests
+    ] == [(previous_param, "0"), (next_param, "0"), (next_param, "1")] * 2
+    async with database.sessions() as session:
+        state = await session.get(ExternalSyncState, NYT_SYNC_NAME)
+        assert state.last_synced_date == next_day
+        query = select(CriticReview).order_by(CriticReview.id)
+        reviews = (await session.scalars(query)).all()
+        assert [review.external_id for review in reviews] == [
+            nyt_article["_id"],
+            next_article["_id"],
+        ]
+        assert reviews[0].id == first_review_id
+        assert {review.movie_id for review in reviews} == {nyt_movie.id}
+
+
+async def test_nyt_429_defers_archive_requests_for_one_day(
+    database, nyt_movie, nyt_article, nyt_http, monkeypatch
+):
+    from app.integrations import nyt
+    from app.services.nyt_catalog_service import (
+        run_nyt_catalog_sync,
+        sync_next_nyt_movie,
+    )
+
+    clock = SimpleNamespace(seconds=1000)
+    monkeypatch.setattr(nyt, "time", SimpleNamespace(monotonic=lambda: clock.seconds))
+    nyt_http.use_upstream(lambda request: httpx.Response(429))
+
+    await run_nyt_catalog_sync()
+    clock.seconds += 24 * 60 * 60 - 60
+    await run_nyt_catalog_sync()
+
+    assert len(nyt_http.requests) == 1
+    async with database.sessions() as session:
+        assert (await session.get(Movie, nyt_movie.id)).nyt_scanned is False
+        assert await session.scalar(select(CriticReview.id)) is None
+
+    clock.seconds += 60
+    nyt_http.use_upstream(lambda request: nyt_publication_page([nyt_article], 1))
+    assert await sync_next_nyt_movie() == 1
+    assert len(nyt_http.requests) == 2
+    async with database.sessions() as session:
+        assert (await session.get(Movie, nyt_movie.id)).nyt_scanned is True
+
+
+@pytest.mark.parametrize("job", ["archive", "daily"])
+async def test_nyt_job_skips_when_another_worker_owns_lease(
+    database, nyt_movie, nyt_http, job
+):
+    from app.repositories.sync_state_repository import (
+        NYT_SYNC_NAME,
+        acquire_nyt_sync_lease,
+        release_nyt_sync_lease,
+    )
+    from app.services.nyt_catalog_service import (
+        NYT_CATALOG_SYNC_NAME,
+        sync_next_nyt_movie,
+    )
+    from app.services.nyt_sync_service import sync_new_nyt_reviews
+
+    lease, synchronize = {
+        "archive": (NYT_CATALOG_SYNC_NAME, sync_next_nyt_movie),
+        "daily": (NYT_SYNC_NAME, sync_new_nyt_reviews),
+    }[job]
+    token = uuid4()
+    async with database.sessions() as session:
+        assert await acquire_nyt_sync_lease(session, token, lease)
+        try:
+            assert await synchronize() == 0
+            assert nyt_http.requests == []
+            state = await session.get(ExternalSyncState, lease)
+            assert state.lease_token == token
+            assert state.last_synced_date is None
+            assert (await session.get(Movie, nyt_movie.id)).nyt_scanned is False
+        finally:
+            await release_nyt_sync_lease(session, token, lease)

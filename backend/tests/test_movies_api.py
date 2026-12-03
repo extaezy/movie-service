@@ -2,6 +2,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from datetime import date
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -572,6 +573,165 @@ async def test_discover_is_public_and_translates_request_parameters(
     movie_api.get_by_tmdb_id.assert_not_awaited()
     movie_api.list_movies.assert_not_awaited()
     movie_api.save.assert_not_awaited()
+
+
+@pytest.fixture
+def ranking_date(monkeypatch):
+    from app.integrations import tmdb
+    from app.services import movie_ranking_service
+
+    today = date(2026, 12, 3)
+    monkeypatch.setattr(tmdb, "catalog_today", lambda: today)
+    monkeypatch.setattr(movie_ranking_service, "catalog_today", lambda: today)
+    monkeypatch.setattr(movie_ranking_service, "ranking_cache", {})
+    return today
+
+
+def ranking_candidate(movie_id, *, average=8, votes=2000, release_date="2026-01-01"):
+    return {
+        "id": movie_id,
+        "title": f"Movie {movie_id}",
+        "release_date": release_date,
+        "vote_average": average,
+        "vote_count": votes,
+    }
+
+
+def ranking_page(request, results, total_pages=1):
+    return httpx.Response(
+        200,
+        json={
+            "page": int(request.url.params["page"]),
+            "total_results": total_pages * 20 if total_pages > 1 else len(results),
+            "total_pages": total_pages,
+            "results": results,
+        },
+    )
+
+
+async def test_discover_ranks_and_filters_candidates_from_both_orders(
+    movies_client, movie_api, ranking_date
+):
+    threshold_movie = ranking_candidate(
+        1, average=9, votes=1000, release_date=ranking_date.isoformat()
+    )
+    by_average = [
+        ranking_candidate(5, average=10, votes=999),
+        ranking_candidate(6, average=10, votes=10000, release_date="2026-12-04"),
+        ranking_candidate(7, release_date=None),
+        ranking_candidate(8, average=None),
+        ranking_candidate(9, votes=None),
+        threshold_movie,
+        ranking_candidate(3),
+    ]
+    by_votes = [
+        ranking_candidate(4, average=7.5, votes=10000),
+        ranking_candidate(2),
+        threshold_movie,
+    ]
+
+    def upstream(request):
+        results = {"vote_average.desc": by_average, "vote_count.desc": by_votes}
+        return ranking_page(request, results[request.url.params["sort_by"]])
+
+    movie_api.use_upstream(upstream)
+    response = await movies_client.get(
+        "/movies/discover",
+        params={"sort": "rating_desc", "tmdb_genre_id": 28, "year": 2026},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total_results"] == 4
+    assert body["total_pages"] == 1
+    assert [movie["tmdb_id"] for movie in body["results"]] == [4, 2, 3, 1]
+    assert all(
+        "vote_average" not in movie and "vote_count" not in movie
+        for movie in body["results"]
+    )
+    assert len(movie_api.upstream_requests) == 2
+    assert {request.url.params["sort_by"] for request in movie_api.upstream_requests} == {
+        "vote_average.desc", "vote_count.desc"
+    }
+    for request in movie_api.upstream_requests:
+        assert request.url.path == "/3/discover/movie"
+        assert dict(request.url.params) == {
+            "sort_by": request.url.params["sort_by"],
+            "page": "1",
+            "vote_count.gte": "1000",
+            "primary_release_date.lte": ranking_date.isoformat(),
+            "include_video": "false",
+            "include_adult": "false",
+            "with_genres": "28",
+            "primary_release_year": "2026",
+            "language": "ru-RU",
+        }
+    assert movie_api.database_calls == []
+
+
+async def test_discover_paginates_cached_ranking_and_caps_candidate_pages(
+    movies_client, movie_api, ranking_date
+):
+    def upstream(request):
+        page = int(request.url.params["page"])
+        if page == 1:
+            results = [ranking_candidate(movie_id) for movie_id in range(2, 22)]
+        elif page == 5:
+            results = [ranking_candidate(1, average=9)]
+        else:
+            results = []
+        return ranking_page(request, results, total_pages=7)
+
+    movie_api.use_upstream(upstream)
+    for page, expected_ids in [(2, [21]), (1, list(range(1, 21))), (3, [])]:
+        response = await movies_client.get(
+            "/movies/discover", params={"sort": "rating_desc", "page": page}
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["page"] == page
+        assert body["total_results"] == 21
+        assert body["total_pages"] == 2
+        assert [movie["tmdb_id"] for movie in body["results"]] == expected_ids
+
+    assert len(movie_api.upstream_requests) == 10
+    assert {
+        (request.url.params["sort_by"], request.url.params["page"])
+        for request in movie_api.upstream_requests
+    } == {
+        (order, str(page))
+        for order in ("vote_average.desc", "vote_count.desc")
+        for page in range(1, 6)
+    }
+    assert movie_api.database_calls == []
+
+
+async def test_discover_reloads_ranking_after_upstream_page_failure(
+    movies_client, movie_api, ranking_date
+):
+    fail_second_page = True
+
+    def upstream(request):
+        page = int(request.url.params["page"])
+        if fail_second_page and page == 2:
+            return httpx.Response(503)
+        return ranking_page(request, [ranking_candidate(page)], total_pages=2)
+
+    movie_api.use_upstream(upstream)
+    params = {"sort": "rating_desc"}
+    failed = await movies_client.get("/movies/discover", params=params)
+    assert failed.status_code == 502
+    assert set(failed.json()) == {"detail"}
+    assert len(movie_api.upstream_requests) == 4
+
+    fail_second_page = False
+    recovered = await movies_client.get("/movies/discover", params=params)
+
+    assert recovered.status_code == 200
+    assert recovered.json()["total_results"] == 2
+    assert [movie["tmdb_id"] for movie in recovered.json()["results"]] == [1, 2]
+    assert len(movie_api.upstream_requests) == 8
+    assert movie_api.database_calls == []
 
 
 @pytest.mark.parametrize(

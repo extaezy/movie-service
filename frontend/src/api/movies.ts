@@ -1,4 +1,3 @@
-import { apiClient } from './client';
 import { httpClient } from './httpClient';
 
 export interface TmdbGenre {
@@ -90,8 +89,3 @@ export const getSimilarMoviesApi = async (movieId: string, signal: AbortSignal):
 
 export const getTmdbPosterUrl = (path: string | null): string =>
   path?.startsWith('/') ? `https://image.tmdb.org/t/p/w500${path}` : '';
-
-export const toggleFavoriteApi = async (movieId: string): Promise<{ is_favorite: boolean }> => {
-  const response = await apiClient.post<{ is_favorite: boolean }>(`/movies/${movieId}/favorite`);
-  return response.data;
-};

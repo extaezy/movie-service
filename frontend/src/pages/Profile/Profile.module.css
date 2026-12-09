@@ -220,6 +220,16 @@
   font-size: 12px;
   width: fit-content;
 }
+.revealSpoilerBtn {
+  align-self: flex-start;
+  background-color: rgba(245, 158, 11, 0.12);
+  border: 1px dashed rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
 .reviewBody {
   font-size: 14px;
   color: #d1d5db;

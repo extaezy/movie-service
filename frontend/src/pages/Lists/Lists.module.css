@@ -106,33 +106,6 @@
   opacity: 0.5;
   cursor: default;
 }
-.ratingBox {
-  width: 100%;
-}
-.ratingPicker {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 4px;
-  background-color: #1a1a24;
-  padding: 6px;
-  border-radius: 8px;
-}
-.rateNumBtn {
-  background-color: #0f0f14;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #9ca3af;
-  padding: 4px 0;
-  border-radius: 4px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.rateNumBtn:hover,
-.rateNumBtn.activeRate {
-  background-color: #fbbf24;
-  color: #0f0f14;
-  border-color: #fbbf24;
-}
 .pagination {
   display: flex;
   justify-content: center;

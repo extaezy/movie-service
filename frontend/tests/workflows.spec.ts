@@ -121,6 +121,186 @@ test('FR.CNT.13 — открывается текст только выбран�
   await expect(reveal).toHaveCount(1);
 });
 
+const profileReviewTexts = ['Первый спойлер в профиле', 'Второй спойлер в профиле', 'Рецензия без спойлеров'];
+const profileReviewResponses = {
+  'GET /users/reviewer/movies': respond(resultPage([])),
+  'GET /users/reviewer/reviews': respond(resultPage(profileReviewTexts.map((text, index) => ({
+    id: index + 1,
+    movie_id: index + 1,
+    author_username: viewer.username,
+    text,
+    contains_spoilers: index < 2,
+    created_at: '2020-04-08T12:00:00Z',
+  })))),
+  'GET /movies/2': respond(movie(2)),
+  'GET /movies/3': respond(movie(3)),
+};
+
+for (const signedIn of [false, true]) {
+  const visitor = signedIn ? 'авторизованный посетитель' : 'гость';
+  test(`QA-CNT-001, FR.CNT.13 — ${visitor} раскрывает только выбранную рецензию в профиле`, async ({ page }) => {
+    const visitorUser = { ...viewer, id: 'visitor-id', username: 'visitor' };
+    if (signedIn) await seedSession(page, 'visitor-token');
+    await stubApi(page, {
+      ...profileReviewResponses,
+      'GET /auth/me': respond(visitorUser),
+      'GET /users/visitor': respond({ ...profile, id: visitorUser.id, username: visitorUser.username }),
+      'GET /friends/status/reviewer': respond({ status: 'none' }),
+    });
+
+    await page.goto('/profile/reviewer');
+    await page.getByRole('button', { name: 'Рецензии', exact: true }).click();
+    const reveal = page.getByRole('button', { name: 'Показать рецензию со спойлером', exact: true });
+    await expect(reveal).toHaveCount(2);
+    await expect(page.getByText(profileReviewTexts[0], { exact: true })).toHaveCount(0);
+    await expect(page.getByText(profileReviewTexts[1], { exact: true })).toHaveCount(0);
+    await expect(page.getByText(profileReviewTexts[2], { exact: true })).toBeVisible();
+
+    await reveal.first().click();
+
+    await expect(page.getByText(profileReviewTexts[0], { exact: true })).toBeVisible();
+    await expect(page.getByText(profileReviewTexts[1], { exact: true })).toHaveCount(0);
+    await expect(reveal).toHaveCount(1);
+  });
+}
+
+test('QA-CNT-001, FR.CNT.13 — владелец сразу видит свои рецензии со спойлерами в профиле', async ({ page }) => {
+  await seedSession(page, 'owner-token');
+  await stubApi(page, profileReviewResponses);
+
+  await page.goto('/profile/reviewer');
+  await page.getByRole('button', { name: 'Рецензии', exact: true }).click();
+
+  for (const text of profileReviewTexts) {
+    await expect(page.getByText(text, { exact: true })).toBeVisible();
+  }
+  await expect(page.getByText('Спойлер', { exact: true })).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Показать рецензию со спойлером', exact: true })).toHaveCount(0);
+});
+
+const viewerMovieResponses = {
+  'GET /movies/1/rating': respond({ movie_id: 1, score: null }),
+  'GET /users/reviewer/movies': respond(resultPage([])),
+};
+
+test('FR.CNT.13 — автор сразу видит свою рецензию со спойлером в публичном списке фильма', async ({ page }) => {
+  const ownReview = {
+    id: 1, movie_id: 1, author_username: viewer.username, text: 'Моя рецензия со спойлером',
+    contains_spoilers: true, created_at: '2020-04-08T12:00:00Z',
+  };
+  const otherReview = { ...ownReview, id: 2, author_username: 'another_author', text: 'Чужая рецензия со спойлером' };
+
+  await seedSession(page, 'viewer-token');
+  await stubApi(page, {
+    ...viewerMovieResponses,
+    'GET /movies/1/reviews': respond(resultPage([ownReview, otherReview])),
+    'GET /users/reviewer/reviews': respond(resultPage([ownReview])),
+  });
+
+  await page.goto('/movies/1');
+  const publicReviews = page.getByRole('region', { name: 'Рецензии пользователей' });
+  await expect(publicReviews.getByText(ownReview.text, { exact: true })).toBeVisible();
+  await expect(publicReviews.getByText(otherReview.text, { exact: true })).toHaveCount(0);
+  const reveal = publicReviews.getByRole('button', { name: 'Показать рецензию со спойлером', exact: true });
+  await expect(reveal).toHaveCount(1);
+
+  await reveal.click();
+
+  await expect(publicReviews.getByText(otherReview.text, { exact: true })).toBeVisible();
+});
+
+test('BR-REV-001, FR.CNT.09–10 — своя рецензия доступна до загрузки второй публичной страницы', async ({ page }) => {
+  const ownReview = {
+    id: 1, movie_id: 1, author_username: viewer.username, text: 'Моя ранняя рецензия',
+    contains_spoilers: true, created_at: '2020-04-08T12:00:00Z',
+  };
+  const newerReviews = Array.from({ length: 10 }, (_, index) => ({
+    ...ownReview, id: index + 2, author_username: `author_${index}`, text: `Новая рецензия ${index}`,
+    contains_spoilers: false, created_at: '2020-04-09T12:00:00Z',
+  }));
+  const reviewsOfOtherMovies = Array.from({ length: 10 }, (_, index) => ({
+    ...ownReview, id: index + 12, movie_id: index + 2, text: `Рецензия на другой фильм ${index}`,
+    created_at: '2020-04-09T12:00:00Z',
+  }));
+  const profilePages: number[] = [];
+  const publicPages: number[] = [];
+  let publishedReview: typeof ownReview | null = ownReview;
+  const updatedText = 'Моя отредактированная рецензия';
+
+  await seedSession(page, 'viewer-token');
+  await stubApi(page, {
+    ...viewerMovieResponses,
+    'GET /movies/1/reviews': (route, url) => {
+      const currentPage = incoming(url);
+      publicPages.push(currentPage);
+      const reviews = publishedReview ? [...newerReviews, publishedReview] : newerReviews;
+      return route.fulfill({ json: resultPage(reviews.slice((currentPage - 1) * 10, currentPage * 10), currentPage, reviews.length) });
+    },
+    'GET /users/reviewer/reviews': (route, url) => {
+      const currentPage = incoming(url);
+      profilePages.push(currentPage);
+      expect(route.request().headers().authorization).toBe('Bearer viewer-token');
+      const reviews = currentPage === 1 ? reviewsOfOtherMovies : [ownReview];
+      return route.fulfill({ json: resultPage(reviews, currentPage, 11) });
+    },
+    'PATCH /reviews/1': (route) => {
+      expect(route.request().postDataJSON()).toEqual({ text: updatedText });
+      publishedReview = { ...ownReview, text: updatedText };
+      return route.fulfill({ json: { ...publishedReview, updated_at: '2020-04-10T12:00:00Z' } });
+    },
+    'DELETE /reviews/1': (route) => {
+      publishedReview = null;
+      return route.fulfill({ status: 204 });
+    },
+  });
+
+  await page.goto('/movies/1');
+  await expect(page.getByRole('button', { name: 'Показать ещё' })).toBeVisible();
+  await expect(page.getByText(ownReview.text, { exact: true })).toBeVisible();
+  const edit = page.getByRole('button', { name: 'Редактировать', exact: true });
+  const remove = page.getByRole('button', { name: 'Удалить', exact: true });
+  await expect(edit).toBeEnabled();
+  await expect(remove).toBeEnabled();
+  expect(profilePages).toEqual([1, 2]);
+  expect(publicPages).toEqual([1]);
+
+  await edit.click();
+  const draft = page.getByPlaceholder('Напишите вашу рецензию...');
+  await expect(draft).toHaveValue(ownReview.text);
+  await expect(page.getByRole('checkbox', { name: 'Содержит спойлеры' })).toBeChecked();
+  await draft.fill(updatedText);
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(page.getByText(updatedText, { exact: true })).toBeVisible();
+
+  await remove.click();
+  await expect(draft).toBeEnabled();
+  await expect(draft).toHaveValue('');
+  await expect(page.getByText(updatedText, { exact: true })).toHaveCount(0);
+});
+
+test('BR-REV-001 — после ошибки чтения своей рецензии доступен повтор запроса', async ({ page }) => {
+  let profileRequests = 0;
+  await seedSession(page, 'viewer-token');
+  await stubApi(page, {
+    ...viewerMovieResponses,
+    'GET /users/reviewer/reviews': (route) => {
+      profileRequests += 1;
+      return profileRequests === 1
+        ? route.fulfill({ status: 503, json: { detail: 'Рецензии временно недоступны' } })
+        : route.fulfill({ json: resultPage([]) });
+    },
+  });
+
+  await page.goto('/movies/1');
+  await expect(page.getByText('Сервис временно недоступен. Попробуйте позже.')).toBeVisible();
+  const draft = page.getByPlaceholder('Напишите вашу рецензию...');
+  await expect(draft).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click();
+  await expect(draft).toBeEnabled();
+  expect(profileRequests).toBe(2);
+});
+
 test('FR.CRT.05 — админ выбирает фильм и сбрасывает фильтр рецензий', async ({ page }) => {
   const reviews = [1, 2].map((id) => ({
     id, movie_id: id, title: `Рецензия ${id}`, excerpt: 'Выдержка', language: 'ru',

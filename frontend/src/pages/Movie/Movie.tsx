@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { isAxiosError } from 'axios';
 import { Link, useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom';
 import { Spinner } from '../../components/Spinner/Spinner';
@@ -9,19 +9,15 @@ import { useToast } from '../../context/ToastContext';
 import { getApiErrorMessage } from '../../api/errors';
 import {
   createMovieReviewApi,
-  getDemoMovieDetailApi,
   getMovieDetailApi,
   getMovieRatingApi,
   openTmdbMovieApi,
   removeMovieReviewApi,
-  rateMovieApi,
-  setMovieStatusApi,
-  saveReviewApi,
-  deleteReviewApi,
   updateMovieRatingApi,
   updateMovieReviewApi,
 } from '../../api/movieDetail';
 import { getSimilarMoviesApi, getTmdbPosterUrl } from '../../api/movies';
+import { findProfileMovieReviewApi } from '../../api/profile';
 import type { TmdbMovie } from '../../api/movies';
 import type { MovieDetail, Review } from '../../api/movieDetail';
 import { MovieListButtons } from './MovieListButtons';
@@ -30,15 +26,16 @@ import { UserReviewList } from './UserReviewList';
 import styles from './Movie.module.css';
 
 interface MoviePageProps {
-  source?: 'catalog' | 'tmdb' | 'demo';
+  source?: 'catalog' | 'tmdb';
 }
 
 interface MoviePageNavigationState {
   openedMovie?: MovieDetail;
 }
 
-type SavedReview = NonNullable<MovieDetail['user_review']>;
+type SavedReview = Pick<Review, 'id' | 'text' | 'is_spoiler'>;
 type ReviewAction = 'save' | 'delete';
+type PersonalReview = { movieId: string; token: string } & ({ review: SavedReview | null } | { error: string });
 type PersonalRating = { movieId: string; token: string } & ({ score: number | null } | { error: string });
 type MoviePageTab = 'overview' | 'recommended';
 
@@ -53,7 +50,6 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
   const openedMovie = navigationType === 'REPLACE'
     ? (location.state as MoviePageNavigationState | null)?.openedMovie
     : undefined;
-  const isDemo = source === 'demo';
   const [movie, setMovie] = useState<MovieDetail | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [notFound, setNotFound] = useState(false);
@@ -71,6 +67,8 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
   const [recommendationError, setRecommendationError] = useState('');
   const [recommendationAttempt, setRecommendationAttempt] = useState(0);
 
+  const [personalReview, setPersonalReview] = useState<PersonalReview | null>(null);
+  const [reviewReadAttempt, setReviewReadAttempt] = useState(0);
   const [reviewText, setReviewText] = useState<string>('');
   const [isSpoiler, setIsSpoiler] = useState<boolean>(false);
   const [isEditingReview, setIsEditingReview] = useState<boolean>(false);
@@ -82,9 +80,6 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
   const { user, accessToken } = useAuth();
   const { showToast } = useToast();
 
-  const editingReview = isEditingReview ? movie?.user_review : null;
-  const unchangedReview = editingReview?.text === reviewText && editingReview?.is_spoiler === isSpoiler;
-
   const fetchMovie = () => setAttempt((previous) => previous + 1);
 
   useEffect(() => {
@@ -92,15 +87,12 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
     setNotFound(false);
     setError('');
     setMovie(null);
-    setReviewError('');
-    setIsEditingReview(false);
-    setPendingReviewAction(null);
     setActiveTab('overview');
     setRecommendationsOpened(false);
     setRecommended(null);
     setRecommendationError('');
 
-    if (!id || (!isDemo && (!/^\d+$/.test(id) || Number(id) < 1 || Number(id) > 2147483647))) {
+    if (!id || !/^\d+$/.test(id) || Number(id) < 1 || Number(id) > 2147483647) {
       setNotFound(true);
       setLoading(false);
       return;
@@ -128,25 +120,17 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
         })
         .catch(handleError);
     } else {
-      const request = isDemo
-        ? getDemoMovieDetailApi(id, signal)
-        : attempt === 0 && openedMovie?.id === String(Number(id))
-          ? Promise.resolve(openedMovie)
-          : getMovieDetailApi(id, signal);
+      const request = attempt === 0 && openedMovie?.id === String(Number(id))
+        ? Promise.resolve(openedMovie)
+        : getMovieDetailApi(id, signal);
       request.then((data) => {
         if (signal.aborted) return;
         setMovie(data);
-        setReviewText(data.user_review?.text ?? '');
-        setIsSpoiler(data.user_review?.is_spoiler ?? false);
         setLoading(false);
       }).catch(handleError);
     }
-    return () => {
-      controller.abort();
-      reviewSubmission.current?.abort();
-      reviewSubmission.current = null;
-    };
-  }, [id, source, isDemo, navigate, attempt, openedMovie]);
+    return () => controller.abort();
+  }, [id, source, navigate, attempt, openedMovie]);
 
   const recommendationMovieId = source === 'catalog' && recommendationsOpened ? movie?.id : undefined;
 
@@ -176,36 +160,36 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
     };
   }, [id, source, accessToken, attempt]);
 
-  const ratingMovieId = source === 'catalog' && movie?.id === String(Number(id)) ? movie.id : undefined;
-  const currentRating = personalRating?.movieId === ratingMovieId && personalRating?.token === accessToken
+  const savedMovieId = source === 'catalog' && movie?.id === String(Number(id)) ? movie.id : undefined;
+  const currentRating = personalRating?.movieId === savedMovieId && personalRating?.token === accessToken
     ? personalRating
     : null;
   const ratingLoaded = currentRating !== null && 'score' in currentRating;
-  const ratingLoading = Boolean(ratingMovieId && accessToken && !currentRating);
+  const ratingLoading = Boolean(savedMovieId && accessToken && !currentRating);
   const ratingReadError = currentRating && 'error' in currentRating ? currentRating.error : '';
 
   useEffect(() => {
-    if (!ratingMovieId || !accessToken) return;
+    if (!savedMovieId || !accessToken) return;
     const controller = new AbortController();
     const { signal } = controller;
-    getMovieRatingApi(ratingMovieId, accessToken, signal).then(
+    getMovieRatingApi(savedMovieId, accessToken, signal).then(
       (score) => {
-        if (!signal.aborted) setPersonalRating({ movieId: ratingMovieId, token: accessToken, score });
+        if (!signal.aborted) setPersonalRating({ movieId: savedMovieId, token: accessToken, score });
       },
       (err: unknown) => {
         if (signal.aborted) return;
         setPersonalRating({
-          movieId: ratingMovieId,
+          movieId: savedMovieId,
           token: accessToken,
           error: getApiErrorMessage(err, 'Не удалось загрузить вашу оценку.'),
         });
       },
     );
     return () => controller.abort();
-  }, [ratingMovieId, accessToken, ratingReadAttempt]);
+  }, [savedMovieId, accessToken, ratingReadAttempt]);
 
   const handleRate = async (rating: number | null) => {
-    if (!movie || (!isDemo && (!accessToken || !ratingLoaded)) || ratingSubmission.current) return;
+    if (!movie || !accessToken || !ratingLoaded || ratingSubmission.current) return;
     const movieId = movie.id;
     const submission = new AbortController();
     const { signal } = submission;
@@ -214,33 +198,22 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
     setRatingError('');
 
     try {
-      let score = rating;
-      if (isDemo) {
-        await rateMovieApi(movieId, rating);
-      } else if (accessToken) {
-        score = await updateMovieRatingApi(movieId, rating, accessToken, signal);
-      }
+      const score = await updateMovieRatingApi(movieId, rating, accessToken, signal);
       if (signal.aborted) return;
 
-      if (isDemo) {
-        setMovie((previous) => previous?.id === movieId ? { ...previous, user_rating: score } : previous);
-      } else if (accessToken) {
-        setPersonalRating({ movieId, token: accessToken, score });
-      }
+      setPersonalRating({ movieId, token: accessToken, score });
       showToast(score === null ? 'Оценка удалена' : `Оценка ${score} сохранена`);
 
-      if (!isDemo) {
-        try {
-          const { average_rating, ratings_count } = await getMovieDetailApi(movieId, signal);
-          if (!signal.aborted) {
-            setMovie((previous) => previous?.id === movieId
-              ? { ...previous, average_rating, ratings_count }
-              : previous);
-          }
-        } catch {
-          if (!signal.aborted) {
-            setRatingError('Не удалось обновить общий рейтинг. Обновите страницу, чтобы увидеть актуальные данные.');
-          }
+      try {
+        const { average_rating, ratings_count } = await getMovieDetailApi(movieId, signal);
+        if (!signal.aborted) {
+          setMovie((previous) => previous?.id === movieId
+            ? { ...previous, average_rating, ratings_count }
+            : previous);
+        }
+      } catch {
+        if (!signal.aborted) {
+          setRatingError('Не удалось обновить общий рейтинг. Обновите страницу, чтобы увидеть актуальные данные.');
         }
       }
     } catch (requestError) {
@@ -256,43 +229,68 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
     }
   };
 
-  const handleStatusChange = async (status: 'watchlist' | 'watched' | 'favorite') => {
-    if (!id || !movie || !isDemo) return;
-    const newStatus = movie.user_status === status ? null : status;
-    try {
-      await setMovieStatusApi(id, newStatus);
-      setMovie((prev) => (prev ? { ...prev, user_status: newStatus } : null));
-      showToast('Статус обновлен');
-    } catch {
-      showToast('Не удалось обновить статус');
-    }
-  };
+  const reviewUsername = user?.username;
+  const currentReview = personalReview?.movieId === savedMovieId && personalReview?.token === accessToken
+    ? personalReview
+    : null;
+  const reviewLoaded = currentReview !== null && 'review' in currentReview;
+  const ownReview = reviewLoaded ? currentReview.review : null;
+  const reviewLoading = Boolean(accessToken && savedMovieId && !currentReview);
+  const reviewReadError = currentReview && 'error' in currentReview ? currentReview.error : '';
+  const editingReview = isEditingReview ? ownReview : null;
+  const unchangedReview = editingReview?.text === reviewText && editingReview?.is_spoiler === isSpoiler;
 
-  const restoreOwnReview = useCallback((movieId: string, review: Review) => {
-    setMovie((previous) => {
-      if (previous?.id !== movieId || previous.user_review) return previous;
-      return {
-        ...previous,
-        user_review: { id: review.id, text: review.text, is_spoiler: review.is_spoiler },
-      };
-    });
-  }, []);
+  useEffect(() => {
+    setPersonalReview(null);
+    setReviewText('');
+    setIsSpoiler(false);
+    setIsEditingReview(false);
+    setPendingReviewAction(null);
+    setReviewError('');
+
+    if (!savedMovieId || !reviewUsername || !accessToken) return;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    findProfileMovieReviewApi(reviewUsername, Number(savedMovieId), accessToken, signal).then(
+      (review) => {
+        if (signal.aborted) return;
+        setPersonalReview({
+          movieId: savedMovieId,
+          token: accessToken,
+          review: review && { id: String(review.id), text: review.text, is_spoiler: review.contains_spoilers },
+        });
+      },
+      (err: unknown) => {
+        if (signal.aborted) return;
+        setPersonalReview({
+          movieId: savedMovieId,
+          token: accessToken,
+          error: getApiErrorMessage(err, 'Не удалось загрузить вашу рецензию.'),
+        });
+      },
+    );
+
+    return () => {
+      controller.abort();
+      reviewSubmission.current?.abort();
+      reviewSubmission.current = null;
+    };
+  }, [savedMovieId, reviewUsername, accessToken, reviewReadAttempt]);
 
   const handleEditReview = () => {
-    const review = movie?.user_review;
-    if (!review) return;
-    setReviewText(review.text);
-    setIsSpoiler(review.is_spoiler);
+    if (!ownReview) return;
+    setReviewText(ownReview.text);
+    setIsSpoiler(ownReview.is_spoiler);
     setReviewError('');
     setIsEditingReview(true);
   };
 
   const mutateReview = async (
-    movieId: string,
     action: ReviewAction,
     mutate: (token: string, signal: AbortSignal) => Promise<SavedReview | null>,
   ) => {
-    if (!accessToken || reviewSubmission.current) return;
+    if (!savedMovieId || !accessToken || !reviewLoaded || reviewSubmission.current) return;
     const submission = new AbortController();
     reviewSubmission.current = submission;
     setPendingReviewAction(action);
@@ -302,7 +300,7 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
       const saved = await mutate(accessToken, submission.signal);
       if (submission.signal.aborted) return;
 
-      setMovie((previous) => previous?.id === movieId ? { ...previous, user_review: saved } : previous);
+      setPersonalReview({ movieId: savedMovieId, token: accessToken, review: saved });
       setReviewText(saved?.text ?? '');
       setIsSpoiler(saved?.is_spoiler ?? false);
       setIsEditingReview(false);
@@ -324,64 +322,28 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
 
   const handleSaveReview = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!id || !movie || !reviewText.trim()) return;
+    if (!movie || !reviewText.trim() || unchangedReview) return;
 
-    if (!isDemo) {
-      if (unchangedReview) return;
-      const draft = { text: reviewText, contains_spoilers: isSpoiler };
-      const changes: Partial<typeof draft> = {};
-      if (editingReview?.text !== draft.text) changes.text = draft.text;
-      if (editingReview?.is_spoiler !== draft.contains_spoilers) changes.contains_spoilers = draft.contains_spoilers;
+    const draft = { text: reviewText, contains_spoilers: isSpoiler };
+    const changes: Partial<typeof draft> = {};
+    if (editingReview?.text !== draft.text) changes.text = draft.text;
+    if (editingReview?.is_spoiler !== draft.contains_spoilers) changes.contains_spoilers = draft.contains_spoilers;
 
-      await mutateReview(movie.id, 'save', async (token, signal) => {
-        const saved = editingReview
-          ? await updateMovieReviewApi(editingReview.id, changes, token, signal)
-          : await createMovieReviewApi(movie.id, draft, token, signal);
-        return { id: String(saved.id), text: saved.text, is_spoiler: saved.contains_spoilers };
-      });
-      return;
-    }
-
-    try {
-      await saveReviewApi(id, reviewText, isSpoiler);
-      setMovie((prev) =>
-        prev
-          ? {
-              ...prev,
-              user_review: { id: 'temp', text: reviewText, is_spoiler: isSpoiler },
-            }
-          : null
-      );
-      setIsEditingReview(false);
-      showToast('Рецензия сохранена');
-      fetchMovie();
-    } catch {
-      showToast('Не удалось сохранить рецензию');
-    }
+    await mutateReview('save', async (token, signal) => {
+      const saved = editingReview
+        ? await updateMovieReviewApi(editingReview.id, changes, token, signal)
+        : await createMovieReviewApi(movie.id, draft, token, signal);
+      return { id: String(saved.id), text: saved.text, is_spoiler: saved.contains_spoilers };
+    });
   };
 
   const handleDeleteReview = async () => {
-    const review = movie?.user_review;
-    if (!id || !movie || !review) return;
+    if (!ownReview) return;
 
-    if (!isDemo) {
-      await mutateReview(movie.id, 'delete', async (token, signal) => {
-        await removeMovieReviewApi(review.id, token, signal);
-        return null;
-      });
-      return;
-    }
-
-    try {
-      await deleteReviewApi(id);
-      setMovie((prev) => (prev ? { ...prev, user_review: null } : null));
-      setReviewText('');
-      setIsSpoiler(false);
-      setIsEditingReview(false);
-      showToast('Рецензия удалена');
-    } catch {
-      showToast('Не удалось удалить рецензию');
-    }
+    await mutateReview('delete', async (token, signal) => {
+      await removeMovieReviewApi(ownReview.id, token, signal);
+      return null;
+    });
   };
 
   if (loading) return <Spinner />;
@@ -390,9 +352,9 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
 
   const releaseDate = movie.release_date ? releaseDateFormat.format(new Date(movie.release_date)) : movie.year;
   const genres = movie.catalog_genres ?? (movie.genres ?? []).map((name) => ({ id: undefined, name }));
-  const reviewFieldsDisabled = !isDemo && (!accessToken || pendingReviewAction !== null);
-  const selectedRating = isDemo ? movie.user_rating : ratingLoaded ? currentRating.score : null;
-  const ratingDisabled = ratingPending || (!isDemo && (!accessToken || !ratingLoaded));
+  const reviewFieldsDisabled = !reviewLoaded || pendingReviewAction !== null;
+  const selectedRating = ratingLoaded ? currentRating.score : null;
+  const ratingDisabled = ratingPending || !accessToken || !ratingLoaded;
 
   return (
     <div className={styles.page}>
@@ -433,70 +395,42 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
                 ))}
               </div>
               <p className={styles.description}>{movie.description || 'Описание отсутствует.'}</p>
-              {!isDemo && (
-                <div className={styles.ratingsGrid}>
-                  <div className={styles.ratingBlock}>
-                    <span className={`${styles.ratingValue} ${styles.kpColor}`}>
-                      {movie.tmdb_vote_average == null
-                        ? '—'
-                        : ratingFormat.format(movie.tmdb_vote_average)}
-                    </span>
-                    <span className={styles.ratingLabel}>
-                      TMDB {movie.tmdb_vote_count ? `(${movie.tmdb_vote_count})` : ''}
-                    </span>
-                  </div>
-                  <div className={styles.ratingBlock}>
-                    <span className={`${styles.ratingValue} ${styles.localRatingValue}`}>
-                      {movie.average_rating == null
-                        ? '—'
-                        : ratingFormat.format(movie.average_rating)}
-                    </span>
-                    <span className={styles.ratingLabel}>
-                      MOVIE SERVICE {movie.ratings_count ? `(${movie.ratings_count})` : ''}
-                    </span>
-                  </div>
-                  {accessToken && (
-                    <div className={styles.ratingBlock}>
-                      <span className={styles.ratingValue}>{selectedRating ?? '—'}</span>
-                      <span className={styles.ratingLabel}>МОЯ ОЦЕНКА</span>
-                    </div>
-                  )}
+              <div className={styles.ratingsGrid}>
+                <div className={styles.ratingBlock}>
+                  <span className={`${styles.ratingValue} ${styles.kpColor}`}>
+                    {movie.tmdb_vote_average == null
+                      ? '—'
+                      : ratingFormat.format(movie.tmdb_vote_average)}
+                  </span>
+                  <span className={styles.ratingLabel}>
+                    TMDB {movie.tmdb_vote_count ? `(${movie.tmdb_vote_count})` : ''}
+                  </span>
                 </div>
-              )}
+                <div className={styles.ratingBlock}>
+                  <span className={`${styles.ratingValue} ${styles.localRatingValue}`}>
+                    {movie.average_rating == null
+                      ? '—'
+                      : ratingFormat.format(movie.average_rating)}
+                  </span>
+                  <span className={styles.ratingLabel}>
+                    MOVIE SERVICE {movie.ratings_count ? `(${movie.ratings_count})` : ''}
+                  </span>
+                </div>
+                {accessToken && (
+                  <div className={styles.ratingBlock}>
+                    <span className={styles.ratingValue}>{selectedRating ?? '—'}</span>
+                    <span className={styles.ratingLabel}>МОЯ ОЦЕНКА</span>
+                  </div>
+                )}
+              </div>
 
               {/* Блок добавления в список */}
-              {isDemo ? (
-                <div className={styles.statusTabs}>
-                  <button
-                    type="button"
-                    className={`${styles.statusBtn} ${movie.user_status === 'watchlist' ? styles.activeStatus : ''}`}
-                    onClick={() => handleStatusChange('watchlist')}
-                  >
-                    Планирую посмотреть
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.statusBtn} ${movie.user_status === 'watched' ? styles.activeStatus : ''}`}
-                    onClick={() => handleStatusChange('watched')}
-                  >
-                    Просмотрено
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.statusBtn} ${movie.user_status === 'favorite' ? styles.activeStatus : ''}`}
-                    onClick={() => handleStatusChange('favorite')}
-                  >
-                    Любимое
-                  </button>
-                </div>
-              ) : (
-                <MovieListButtons
-                  key={`${movie.id}:${user?.username ?? ''}:${accessToken ?? ''}`}
-                  movieId={movie.id}
-                  username={user?.username}
-                  accessToken={accessToken}
-                />
-              )}
+              <MovieListButtons
+                key={`${movie.id}:${user?.username ?? ''}:${accessToken ?? ''}`}
+                movieId={movie.id}
+                username={user?.username}
+                accessToken={accessToken}
+              />
             </div>
           </div>
         </div>
@@ -541,7 +475,7 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
                   setRecommendationAttempt((previous) => previous + 1);
                 }}
               />
-            ) : !isDemo && recommended === null ? (
+            ) : recommended === null ? (
               <Spinner />
             ) : recommended && recommended.length > 0 ? (
               <div className={styles.recommendedGrid}>
@@ -595,7 +529,7 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
                     Удалить оценку
                   </button>
                 )}
-                {!isDemo && !accessToken && (
+                {!accessToken && (
                   <Link to="/login" className={styles.actionBtn}>Войти, чтобы поставить оценку</Link>
                 )}
                 {ratingPending && <p role="status">Обновляем оценку…</p>}
@@ -615,10 +549,20 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
               {/* Блок "Моя рецензия" */}
               <div className={styles.card}>
                 <h3 className={styles.cardTitle}>Моя рецензия</h3>
-                {movie.user_review && !isEditingReview ? (
+                {reviewLoading ? (
+                  <p role="status">Загружаем вашу рецензию…</p>
+                ) : reviewReadError ? (
+                  <ErrorState
+                    message={reviewReadError}
+                    onRetry={() => {
+                      setPersonalReview(null);
+                      setReviewReadAttempt((previous) => previous + 1);
+                    }}
+                  />
+                ) : ownReview && !isEditingReview ? (
                   <div className={styles.myReviewView} aria-busy={pendingReviewAction === 'delete'}>
-                    <p className={styles.reviewText}>{movie.user_review.text}</p>
-                    {movie.user_review.is_spoiler && <span className={styles.spoilerTag}>Содержит спойлеры</span>}
+                    <p className={styles.reviewText}>{ownReview.text}</p>
+                    {ownReview.is_spoiler && <span className={styles.spoilerTag}>Содержит спойлеры</span>}
                     <div className={styles.reviewActions}>
                       <button
                         type="button"
@@ -661,11 +605,11 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
                       <button
                         type="submit"
                         className={styles.saveBtn}
-                        disabled={reviewFieldsDisabled || (!isDemo && (!reviewText.trim() || unchangedReview))}
+                        disabled={reviewFieldsDisabled || !reviewText.trim() || unchangedReview}
                       >
                         {pendingReviewAction === 'save' ? 'Сохраняем…' : 'Сохранить'}
                       </button>
-                      {movie.user_review && (
+                      {ownReview && (
                         <button
                           type="button"
                           className={styles.cancelBtn}
@@ -679,7 +623,7 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
                         </button>
                       )}
                     </div>
-                    {!isDemo && !accessToken && (
+                    {!accessToken && (
                       <Link to="/login" className={styles.actionBtn}>Войти, чтобы написать рецензию</Link>
                     )}
                   </form>
@@ -694,16 +638,13 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
               <UserReviewList
                 key={`${source}:${movie.id}:${reviewRevision}`}
                 movieId={movie.id}
-                demoReviews={isDemo ? movie.reviews ?? [] : undefined}
-                currentUsername={isDemo ? undefined : user?.username}
-                onOwnReview={restoreOwnReview}
+                currentUsername={user?.username}
               />
 
               {/* Рецензии критиков */}
               <CriticReviewList
                 key={`${source}:${movie.id}`}
                 movieId={movie.id}
-                demoReviews={isDemo ? movie.critic_reviews ?? [] : undefined}
               />
             </div>
           </div>

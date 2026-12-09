@@ -83,3 +83,21 @@ export const getProfileReviewsApi = async (username: string, page: number, token
   });
   return data;
 };
+
+export const findProfileMovieReviewApi = async (
+  username: string,
+  movieId: number,
+  token: string,
+  signal: AbortSignal,
+): Promise<ProfileReview | null> => {
+  let page = 1;
+  let totalPages = 1;
+  while (page <= totalPages && !signal.aborted) {
+    const response = await getProfileReviewsApi(username, page, token, signal);
+    const review = response.results.find((item) => item.movie_id === movieId);
+    if (review) return review;
+    totalPages = response.total_pages;
+    page += 1;
+  }
+  return null;
+};

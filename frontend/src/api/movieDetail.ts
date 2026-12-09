@@ -1,4 +1,3 @@
-import { apiClient } from './client';
 import { httpClient } from './httpClient';
 import { getTmdbPosterUrl } from './movies';
 import type { TmdbGenre, TmdbMovie } from './movies';
@@ -16,14 +15,6 @@ export interface Review {
   is_spoiler: boolean;
 }
 
-export interface CriticReview {
-  id: string;
-  source: string;
-  critic: string;
-  excerpt: string;
-  url: string;
-}
-
 export interface MovieDetail extends Omit<Movie, 'year'> {
   year?: number;
   release_date?: string;
@@ -34,15 +25,6 @@ export interface MovieDetail extends Omit<Movie, 'year'> {
   tmdb_vote_count?: number | null;
   duration?: number;
   description?: string;
-  user_rating?: number | null;
-  user_status?: 'watchlist' | 'watched' | 'favorite' | null;
-  user_review?: {
-    id: string;
-    text: string;
-    is_spoiler: boolean;
-  } | null;
-  reviews: Review[];
-  critic_reviews: CriticReview[];
 }
 
 interface MovieDetailResponse extends Omit<TmdbMovie, 'genre_ids'> {
@@ -140,8 +122,6 @@ const mapMovieDetail = (data: MovieDetailResponse): MovieDetail => ({
   ratings_count: data.ratings_count,
   tmdb_vote_average: data.tmdb_vote_average,
   tmdb_vote_count: data.tmdb_vote_count,
-  reviews: [],
-  critic_reviews: [],
 });
 
 export const openTmdbMovieApi = async (id: string, signal: AbortSignal): Promise<MovieDetail> => {
@@ -152,11 +132,6 @@ export const openTmdbMovieApi = async (id: string, signal: AbortSignal): Promise
 export const getMovieDetailApi = async (id: string, signal: AbortSignal): Promise<MovieDetail> => {
   const { data } = await httpClient.get<MovieDetailResponse>(`/movies/${id}`, { signal });
   return mapMovieDetail(data);
-};
-
-export const getDemoMovieDetailApi = async (id: string, signal: AbortSignal): Promise<MovieDetail> => {
-  const response = await apiClient.get<MovieDetail>(`/movies/${encodeURIComponent(id)}`, { signal });
-  return response.data;
 };
 
 export const getMovieRatingApi = async (movieId: string, token: string, signal: AbortSignal) => {
@@ -181,21 +156,4 @@ export const updateMovieRatingApi = async (
   }
   const { data } = await httpClient.put<{ movie_id: number; score: number }>(url, { score }, config);
   return data.score;
-};
-
-export const rateMovieApi = async (id: string, rating: number | null): Promise<void> => {
-  await apiClient.post(`/movies/${id}/rating`, { rating });
-};
-
-export const setMovieStatusApi = async (id: string, status: string | null): Promise<void> => {
-  await apiClient.post(`/movies/${id}/status`, { status });
-};
-
-export const saveReviewApi = async (id: string, text: string, is_spoiler: boolean): Promise<any> => {
-  const response = await apiClient.post(`/movies/${id}/review`, { text, is_spoiler });
-  return response.data;
-};
-
-export const deleteReviewApi = async (id: string): Promise<void> => {
-  await apiClient.delete(`/movies/${id}/review`);
 };

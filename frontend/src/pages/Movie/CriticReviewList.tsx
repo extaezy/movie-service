@@ -1,26 +1,22 @@
 import { useEffect, useState } from 'react';
 import { getCriticReviewsApi } from '../../api/criticReviews';
 import { getApiErrorMessage } from '../../api/errors';
-import type { CriticReview } from '../../api/movieDetail';
 import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { Spinner } from '../../components/Spinner/Spinner';
 import styles from './Movie.module.css';
 
 interface CriticReviewListProps {
   movieId: string;
-  demoReviews?: CriticReview[];
 }
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU');
 
-export function CriticReviewList({ movieId, demoReviews }: CriticReviewListProps) {
-  const isDemo = demoReviews !== undefined;
+export function CriticReviewList({ movieId }: CriticReviewListProps) {
   const [request, setRequest] = useState({ page: 1, language: '' });
   const [loaded, setLoaded] = useState<Awaited<ReturnType<typeof getCriticReviewsApi>> | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (isDemo) return;
     const controller = new AbortController();
     const { signal } = controller;
     getCriticReviewsApi(movieId, request.page, request.language, signal).then(
@@ -30,7 +26,7 @@ export function CriticReviewList({ movieId, demoReviews }: CriticReviewListProps
       },
     );
     return () => controller.abort();
-  }, [isDemo, movieId, request]);
+  }, [movieId, request]);
 
   const load = (page: number, language: string) => {
     setLoaded(null);
@@ -38,22 +34,20 @@ export function CriticReviewList({ movieId, demoReviews }: CriticReviewListProps
     setRequest({ page, language });
   };
 
-  const reviews = demoReviews ?? loaded?.results ?? [];
-  const loading = !isDemo && loaded === null && !error;
+  const reviews = loaded?.results ?? [];
+  const loading = loaded === null && !error;
 
   return (
     <section className={styles.card} aria-busy={loading}>
       <h3 className={styles.cardTitle}>Рецензии критиков</h3>
-      {!isDemo && (
-        <label className={styles.criticLanguage}>
-          Язык
-          <select value={request.language} onChange={(event) => load(1, event.target.value)}>
-            <option value="">Все языки</option>
-            <option value="ru">Русский</option>
-            <option value="en">Английский</option>
-          </select>
-        </label>
-      )}
+      <label className={styles.criticLanguage}>
+        Язык
+        <select value={request.language} onChange={(event) => load(1, event.target.value)}>
+          <option value="">Все языки</option>
+          <option value="ru">Русский</option>
+          <option value="en">Английский</option>
+        </select>
+      </label>
       {loading && <div role="status" aria-label="Загрузка рецензий критиков"><Spinner /></div>}
       {error && <ErrorState message={error} onRetry={() => load(request.page, request.language)} />}
       {!loading && !error && reviews.length === 0 && (
@@ -61,37 +55,29 @@ export function CriticReviewList({ movieId, demoReviews }: CriticReviewListProps
       )}
       {reviews.length > 0 && (
         <div className={styles.reviewsList}>
-          {reviews.map((review) => {
-            const publication = 'external_url' in review ? review : null;
-            const source = typeof review.source === 'string' ? review.source : review.source.name;
-            const critic = typeof review.critic === 'string' ? review.critic : review.critic?.name;
-            const url = 'external_url' in review ? review.external_url : review.url;
-            return (
-              <article key={review.id} className={styles.criticCard}>
-                <div className={styles.criticHeader}>
-                  <span className={styles.sourceName}>{source}</span>
-                  {critic && <span className={styles.criticName}>{critic}</span>}
-                </div>
-                {publication?.title && <h4 className={styles.criticTitle}>{publication.title}</h4>}
-                {publication && (
-                  <div className={styles.criticMetadata}>
-                    <span>{publication.language.toUpperCase()}</span>
-                    {publication.published_at && (
-                      <time dateTime={publication.published_at}>
-                        {dateFormat.format(new Date(publication.published_at))}
-                      </time>
-                    )}
-                  </div>
+          {reviews.map((review) => (
+            <article key={review.id} className={styles.criticCard}>
+              <div className={styles.criticHeader}>
+                <span className={styles.sourceName}>{review.source.name}</span>
+                {review.critic?.name && <span className={styles.criticName}>{review.critic.name}</span>}
+              </div>
+              {review.title && <h4 className={styles.criticTitle}>{review.title}</h4>}
+              <div className={styles.criticMetadata}>
+                <span>{review.language.toUpperCase()}</span>
+                {review.published_at && (
+                  <time dateTime={review.published_at}>
+                    {dateFormat.format(new Date(review.published_at))}
+                  </time>
                 )}
-                <p className={styles.reviewBody}>{review.excerpt}</p>
-                {url && /^https?:\/\//i.test(url) && (
-                  <a className={styles.readMoreLink} href={url} target="_blank" rel="noopener noreferrer">
-                    Читать оригинал
-                  </a>
-                )}
-              </article>
-            );
-          })}
+              </div>
+              <p className={styles.reviewBody}>{review.excerpt}</p>
+              {/^https?:\/\//i.test(review.external_url) && (
+                <a className={styles.readMoreLink} href={review.external_url} target="_blank" rel="noopener noreferrer">
+                  Читать оригинал
+                </a>
+              )}
+            </article>
+          ))}
         </div>
       )}
       {loaded && (request.page > 1 || loaded.total_pages > 1) && (

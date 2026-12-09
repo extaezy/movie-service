@@ -11,7 +11,6 @@ import { Login } from './pages/Login/Login';
 import { Register } from './pages/Register/Register';
 import { Profile } from './pages/Profile/Profile';
 import { EditProfile } from './pages/EditProfile/EditProfile';
-import { Lists } from './pages/Lists/Lists';
 import { SavedMovieList } from './pages/Lists/SavedMovieList';
 import { Friends } from './pages/Friends/Friends';
 import { Admin } from './pages/Admin/Admin';
@@ -36,7 +35,6 @@ const AppLayout: React.FC = () => {
           <Route path="/" element={<Catalog />} />
           <Route path="/movies/:id" element={<MoviePage />} />
           <Route path="/movies/tmdb/:id" element={<MoviePage source="tmdb" />} />
-          <Route path="/demo/movies/:id" element={<MoviePage source="demo" />} />
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
           <Route path="/profile/:username" element={<Profile />} />
@@ -63,7 +61,7 @@ const AppLayout: React.FC = () => {
             path="/lists/:type"
             element={
               <ProtectedRoute>
-                <Lists />
+                <Navigate to="/lists/watchlist" replace />
               </ProtectedRoute>
             }
           />

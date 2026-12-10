@@ -29,9 +29,7 @@ def connection_options(config: DatabaseSettings) -> tuple[URL, dict]:
     if url.drivername not in {"postgres", "postgresql", "postgresql+asyncpg"}:
         raise ValueError("DATABASE_URL must be a PostgreSQL connection string")
     if url.port == 6543:
-        raise ValueError(
-            "Use Supabase Session pooler or Direct connection on port 5432"
-        )
+        raise ValueError("PostgreSQL port 6543 is not supported")
     ssl_mode = url.query.get("sslmode", config.database_ssl)
     if ssl_mode not in {"require", "verify-full", "disable"}:
         raise ValueError("Use sslmode=require, verify-full or disable")

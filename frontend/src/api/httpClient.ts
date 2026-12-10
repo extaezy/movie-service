@@ -41,13 +41,40 @@ const refreshClient = axios.create({
   headers: { 'X-Requested-With': 'XMLHttpRequest' },
 });
 
+function readAccessSession(token: unknown) {
+  if (typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  try {
+    const payload = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const claims: { sub?: unknown; sid?: unknown } = JSON.parse(atob(payload));
+    if (typeof claims.sub === 'string' && claims.sub && typeof claims.sid === 'string' && claims.sid) {
+      return { userId: claims.sub, sessionId: claims.sid };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export const refreshAccessToken = (): Promise<string> => {
   const version = sessionVersion;
   if (pendingRefresh?.version === version) return pendingRefresh.promise;
+  const previousToken = getAccessToken();
+  const previousSession = previousToken === null ? null : readAccessSession(previousToken);
 
   const promise = refreshClient.post<TokenResponse>('/auth/refresh')
     .then(({ data }) => {
       if (sessionVersion !== version) throw new CanceledError('Сессия изменена');
+      if (previousToken !== null) {
+        const nextSession = readAccessSession(data.access_token);
+        if (!previousSession || nextSession?.userId !== previousSession.userId
+          || nextSession.sessionId !== previousSession.sessionId) {
+          clearSession();
+          throw new CanceledError('Сессия изменена');
+        }
+      }
       sessionStorage.setItem(ACCESS_TOKEN_KEY, data.access_token);
       return data.access_token;
     })
@@ -67,6 +94,9 @@ export const refreshAccessToken = (): Promise<string> => {
 const isAuthAction = (url?: string) => /^\/auth\/(login|register|refresh|logout)(?:\?|$)/.test(url ?? '');
 
 httpClient.interceptors.request.use((config: SessionRequest) => {
+  if (config.retried && config.sessionVersion !== sessionVersion) {
+    throw new CanceledError('Сессия изменена');
+  }
   if (!isAuthAction(config.url)) {
     const token = getAccessToken();
     if (token) config.headers.set('Authorization', `Bearer ${token}`);

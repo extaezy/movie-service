@@ -62,6 +62,23 @@
 .yearInput {
   width: 100px;
 }
+.searchButton {
+  background-color: #7c3aed;
+  border: 1px solid #7c3aed;
+  border-radius: 8px;
+  padding: 10px 16px;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.searchButton:hover {
+  background-color: #6d28d9;
+}
+.searchButton:focus-visible {
+  outline: 2px solid #a78bfa;
+  outline-offset: 2px;
+}
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

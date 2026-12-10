@@ -74,8 +74,17 @@ export const getDiscoverMoviesApi = async (
   return response.data;
 };
 
-export const searchMoviesApi = async (q: string, page: number, signal: AbortSignal): Promise<TmdbMoviePage> => {
-  const response = await httpClient.get<TmdbMoviePage>('/movies/search', { params: { q, page }, signal });
+export const searchMoviesApi = async (
+  q: string,
+  page: number,
+  signal: AbortSignal,
+  filters: Partial<Pick<DiscoverParams, 'year' | 'sort'>> = {},
+): Promise<TmdbMoviePage> => {
+  const response = await httpClient.get<TmdbMoviePage>('/movies/search', {
+    params: { q, page, ...filters },
+    signal,
+    timeout: 25_000,
+  });
   return response.data;
 };
 

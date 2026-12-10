@@ -150,14 +150,15 @@ const CatalogResults = ({ local }: { local: boolean }) => {
   };
 
   // Фильтры и поиск
-  const debouncedSearch = (searchParams.get('q') ?? '').trim();
-  const [searchQuery, setSearchQuery] = useState(debouncedSearch);
-  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const appliedQuery = (searchParams.get('q') ?? '').trim();
+  const searching = !local && Boolean(appliedQuery);
   const genreParam = local ? 'genre_id' : 'tmdb_genre_id';
   const rawGenre = searchParams.get(genreParam) ?? '';
-  const selectedGenre = /^\d+$/.test(rawGenre) && Number(rawGenre) >= 1 && Number(rawGenre) <= 2147483647 ? rawGenre : '';
-  const yearFilter = searchParams.get('year') ?? '';
+  const selectedGenre = !searching && /^\d+$/.test(rawGenre) && Number(rawGenre) >= 1 && Number(rawGenre) <= 2147483647 ? rawGenre : '';
+  const yearFilter = (searchParams.get('year') ?? '').trim();
   const sort: TmdbSort = local || searchParams.get('sort') === 'rating_desc' ? 'rating_desc' : 'popularity_desc';
+  const [draft, setDraft] = useState({ query: appliedQuery, year: yearFilter, genre: selectedGenre, sort });
+  const genreDisabled = !local && Boolean(draft.query.trim());
   const updateParams = useCallback((changes: Record<string, string>, replace = false) => {
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
@@ -179,41 +180,39 @@ const CatalogResults = ({ local }: { local: boolean }) => {
   const [totalPages, setTotalPages] = useState<number>(1);
   useCatalogScrollRestoration(!loading && loadedQuery === queryKey);
 
+  const needsGenreReset = searching && searchParams.has('tmdb_genre_id');
   useEffect(() => {
-    if (rawPage !== null && !validPage) setPage(1, true);
-  }, [rawPage, validPage, setPage]);
+    if (needsGenreReset) updateParams({ tmdb_genre_id: '', page: '' }, true);
+    else if (rawPage !== null && !validPage) setPage(1, true);
+  }, [needsGenreReset, rawPage, validPage, setPage, updateParams]);
 
-  const searching = !local && Boolean(debouncedSearch);
   const year = yearFilter ? Number(yearFilter) : undefined;
-  const invalidYear = !searching && year !== undefined && (!Number.isInteger(year) || year < 1 || year > 9999);
-  const invalidSearch = Array.from(debouncedSearch).length > 200;
-  let validationError = '';
-  if (invalidSearch) validationError = 'Введите до 200 символов для поиска.';
-  if (invalidYear) validationError = 'Введите целый год от 1 до 9999.';
+  const invalidYear = yearFilter !== '' && !/^[1-9]\d{3}$/.test(yearFilter);
+  const invalidSearch = Array.from(appliedQuery).length > 200;
 
-  // Debounce для поиска (300ms)
   useEffect(() => {
-    setSearchQuery(debouncedSearch);
-    return () => clearTimeout(searchTimer.current);
-  }, [debouncedSearch, location.key]);
+    setDraft({ query: appliedQuery, year: yearFilter, genre: selectedGenre, sort });
+  }, [appliedQuery, yearFilter, selectedGenre, sort, location.key]);
 
   const changeSearch = (query: string) => {
-    setSearchQuery(query);
-    clearTimeout(searchTimer.current);
-    if (query.trim() === debouncedSearch) return;
-    searchTimer.current = setTimeout(() => {
-      updateParams({ q: query.trim(), page: '' }, true); // сброс на первую страницу при новом поиске
-    }, 300);
+    setDraft((current) => ({ ...current, query, genre: !local && query.trim() ? '' : current.genre }));
   };
 
-  const changeFilter = (name: string, value: string) => {
-    clearTimeout(searchTimer.current);
-    updateParams({ q: searchQuery.trim(), [name]: value, page: '' });
+  const applyFilters = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    updateParams({
+      q: draft.query.trim(),
+      year: draft.year.trim(),
+      [genreParam]: genreDisabled ? '' : draft.genre,
+      sort: draft.sort,
+      page: '',
+    });
   };
 
   // Загрузка фильмов
   useEffect(() => {
-    if (validationError) {
+    if (needsGenreReset || (rawPage !== null && !validPage)) return;
+    if (invalidYear || invalidSearch) {
       setLoading(false);
       setLoadedQuery(queryKey);
       return;
@@ -226,12 +225,12 @@ const CatalogResults = ({ local }: { local: boolean }) => {
       ? getLocalMoviesApi({
           page,
           year,
-          q: debouncedSearch,
+          q: appliedQuery,
           genre_id: selectedGenre ? Number(selectedGenre) : undefined,
           sort: 'rating_desc',
         }, controller.signal)
-      : debouncedSearch
-        ? searchMoviesApi(debouncedSearch, page, controller.signal)
+      : searching
+        ? searchMoviesApi(appliedQuery, page, controller.signal, { year, sort })
         : getDiscoverMoviesApi({
             page,
             tmdb_genre_id: selectedGenre ? Number(selectedGenre) : undefined,
@@ -261,7 +260,7 @@ const CatalogResults = ({ local }: { local: boolean }) => {
       });
 
     return () => controller.abort();
-  }, [local, debouncedSearch, selectedGenre, year, sort, page, catalogAttempt, validationError, queryKey, setPage]);
+  }, [local, appliedQuery, searching, selectedGenre, year, sort, page, catalogAttempt, invalidYear, invalidSearch, needsGenreReset, rawPage, validPage, queryKey, setPage]);
 
   const retryCatalog = () => setCatalogAttempt((attempt) => attempt + 1);
   const genreOptions = local
@@ -270,74 +269,64 @@ const CatalogResults = ({ local }: { local: boolean }) => {
 
   return (
     <>
-      <div className={styles.filtersBar}>
-        {(
-          <>
-            <input
-              type="text"
-              className={styles.searchInput}
-              placeholder="Поиск по названию..."
-              aria-label="Поиск по названию"
-              value={searchQuery}
-              onChange={(e) => changeSearch(e.target.value)}
-            />
-            <select
-              className={styles.select}
-              aria-label="Жанр"
-              disabled={searching}
-              value={selectedGenre}
-              onChange={(e) => {
-                changeFilter(genreParam, e.target.value);
-              }}
-            >
-              <option value="">Все жанры</option>
-              {genreOptions.map((genre) => (
-                <option key={genre.id} value={genre.id}>
-                  {genre.name}
-                </option>
-              ))}
-            </select>
-          </>
-        )}
+      <form className={styles.filtersBar} onSubmit={applyFilters} role="search" aria-label="Поиск фильмов">
         <input
-          type="number"
+          type="text"
+          className={styles.searchInput}
+          placeholder="Поиск по названию..."
+          aria-label="Поиск по названию"
+          value={draft.query}
+          onChange={(e) => changeSearch(e.target.value)}
+        />
+        <select
+          className={styles.select}
+          aria-label="Жанр"
+          disabled={genreDisabled}
+          value={genreDisabled ? '' : draft.genre}
+          onChange={(e) => setDraft({ ...draft, genre: e.target.value })}
+        >
+          <option value="">Все жанры</option>
+          {genreOptions.map((genre) => (
+            <option key={genre.id} value={genre.id}>
+              {genre.name}
+            </option>
+          ))}
+        </select>
+        <input
+          type="text"
+          inputMode="numeric"
           className={styles.yearInput}
           placeholder="Год"
           aria-label="Год выпуска"
-          min={1}
-          max={9999}
-          disabled={searching}
-          value={yearFilter}
-          onChange={(e) => {
-            changeFilter('year', e.target.value);
-          }}
+          value={draft.year}
+          onChange={(e) => setDraft({ ...draft, year: e.target.value })}
         />
         <select
           className={styles.select}
           aria-label="Сортировка"
-          disabled={searching}
-          value={sort}
-          onChange={(e) => {
-            changeFilter('sort', e.target.value);
-          }}
+          value={draft.sort}
+          onChange={(e) => setDraft({ ...draft, sort: e.target.value === 'rating_desc' ? 'rating_desc' : 'popularity_desc' })}
         >
           {!local && <option value="popularity_desc">По популярности</option>}
           <option value="rating_desc">Лучшие по оценкам TMDB</option>
         </select>
-      </div>
+        <button type="submit" className={styles.searchButton}>Найти</button>
+      </form>
 
       {listError && <ErrorState message={listError} onRetry={() => setListAttempt((previous) => previous + 1)} />}
       {genreError && <ErrorState message={genreError} onRetry={retryCatalog} />}
-      {loading ? (
+      {invalidYear ? (
+        <EmptyState message="Ничего не найдено" />
+      ) : loading ? (
         <Spinner />
-      ) : validationError ? (
-        <ErrorState message={validationError} />
+      ) : invalidSearch ? (
+        <ErrorState message="Введите до 200 символов для поиска." />
       ) : error ? (
         <ErrorState message={error} onRetry={retryCatalog} />
       ) : (
         <>
           {movies.length === 0 ? (
-            <EmptyState message={local && !debouncedSearch && !selectedGenre && year === undefined && totalPages === 0
+            <EmptyState message={local && !appliedQuery && !selectedGenre && year === undefined && totalPages === 0
               ? 'В каталоге пока нет фильмов'
               : 'Ничего не найдено'} />
           ) : (

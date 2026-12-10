@@ -70,6 +70,7 @@ class TMDBMovie(BaseModel):
     poster_path: str | None = None
     original_language: str | None = None
     genre_ids: list[int] = Field(default_factory=list)
+    popularity: float | None = Field(default=None, ge=0, allow_inf_nan=False, exclude=True)
     vote_average: float | None = Field(default=None, ge=0, le=10, exclude=True)
     vote_count: int | None = Field(default=None, ge=0, le=2147483647, exclude=True)
 
@@ -161,13 +162,18 @@ class TMDBClient:
             logger.warning("TMDB details returned invalid data")
             raise HTTPException(502, "TMDB вернул некорректные данные") from None
 
-    async def search_movies(self, query: str, page: int = 1) -> TMDBSearchResult:
+    async def search_movies(
+        self, query: str, page: int = 1, *, year: int | None = None
+    ) -> TMDBSearchResult:
         query = query.strip()
         if not query or len(query) > 200:
             raise ValueError("Search query must contain between 1 and 200 characters")
         if not 1 <= page <= TMDB_MAX_PAGE:
             raise ValueError("Search page must be between 1 and 500")
-        return await self._get_movie_page("search/movie", page, {"query": query})
+        filters: dict[str, str | int] = {"query": query}
+        if year is not None:
+            filters["primary_release_year"] = year
+        return await self._get_movie_page("search/movie", page, filters)
 
     async def get_recommendations(
         self, tmdb_id: int, page: int = 1

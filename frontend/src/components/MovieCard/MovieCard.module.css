@@ -98,6 +98,7 @@
   gap: 14px;
   margin-bottom: 6px;
   font-size: 14px;
+  min-height: 38px;
 }
 
 .imdbRating {
@@ -114,23 +115,40 @@
 }
 
 .rateStarBtn {
-  background: none;
-  border: none;
-  color: #5799ef;
-  font-size: 17px;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(245, 197, 24, 0.08);
+  border: 1px solid rgba(245, 197, 24, 0.38);
+  color: #f5c518;
+  font-size: 25px;
+  font-family: Arial, sans-serif;
   cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 4px;
+  padding: 0;
+  border-radius: 50%;
   line-height: 1;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
 
-.rateStarBtn:hover {
-  background-color: rgba(87, 153, 239, 0.15);
+.rateStarBtn:hover:not(:disabled) {
+  background-color: rgba(245, 197, 24, 0.18);
+  border-color: #f5c518;
+  box-shadow: 0 0 0 3px rgba(245, 197, 24, 0.1);
+  transform: translateY(-1px);
 }
 
 .rateStarActive {
-  color: #f5c518;
+  background-color: #f5c518;
+  border-color: #f5c518;
+  color: #171717;
+}
+
+.rateStarActive:hover:not(:disabled) {
+  background-color: #ffd84d;
+  border-color: #ffd84d;
 }
 
 .title {

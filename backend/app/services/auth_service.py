@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.security import hash_password, verify_password
 from app.core.tokens import (
     REFRESH_TOKEN_LIFETIME,
+    REMEMBERED_REFRESH_TOKEN_LIFETIME,
     create_access_token,
     create_refresh_token,
     hash_refresh_token,
@@ -65,6 +66,11 @@ async def authenticate_user(user: UserLogin, session: AsyncSession):
         )
 
     refresh_token = create_refresh_token()
+    refresh_token_lifetime = (
+        REMEMBERED_REFRESH_TOKEN_LIFETIME
+        if user.remember_me
+        else REFRESH_TOKEN_LIFETIME
+    )
     session_id = uuid4()
     await session.execute(
         update(User)
@@ -72,7 +78,7 @@ async def authenticate_user(user: UserLogin, session: AsyncSession):
         .values(
             auth_session_id=session_id,
             refresh_token_hash=hash_refresh_token(refresh_token),
-            refresh_token_expires_at=datetime.now(UTC) + REFRESH_TOKEN_LIFETIME,
+            refresh_token_expires_at=datetime.now(UTC) + refresh_token_lifetime,
         )
     )
     await session.commit()

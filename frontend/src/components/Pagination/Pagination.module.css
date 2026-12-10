@@ -1,4 +1,4 @@
-.pagination, .buttons, .jump {
+.pagination, .buttons {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10,7 +10,7 @@
   margin-top: 16px;
   color: #b7b3c5;
 }
-.pagination button, .pagination input {
+.pagination button {
   border: 1px solid #494055;
   border-radius: 8px;
   background: #1a1a24;
@@ -21,5 +21,3 @@
 .pagination button { cursor: pointer; }
 .pagination button:hover:not(:disabled), .pagination button[aria-current='page'] { background: #7c3aed; }
 .pagination button:disabled { opacity: .4; cursor: not-allowed; }
-.pagination input { width: 76px; }
-.error { color: #fca5a5; }

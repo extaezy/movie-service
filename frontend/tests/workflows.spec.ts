@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 
@@ -22,6 +23,13 @@ function movie(id: number) {
 
 function resultPage<T>(results: T[], page = 1, total = results.length, size = 10) {
   return { page, page_size: size, total_results: total, total_pages: Math.ceil(total / size), results };
+}
+
+function mockAccessToken(userId: string, sessionId: string, issuedAt: number) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const claims = { sub: userId, sid: sessionId, iat: issuedAt, exp: issuedAt + 1800 };
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  return `${header}.${payload}.mock-signature`;
 }
 
 const respond = (json: unknown, status = 200): Handler => (route) => route.fulfill({ json, status });
@@ -55,6 +63,113 @@ async function seedSession(page: Page, token: string) {
     sessionStorage.setItem(key, value);
   }, { key: tokenKey, value: token });
 }
+
+test('FR.AUTH.01 — регистрация проверяет длину пароля в символах Unicode', async ({ page }) => {
+  const username = 'new_user';
+  const email = 'new_user@example.com';
+  const registrations: unknown[] = [];
+  await stubApi(page, {
+    'POST /auth/register': (route) => {
+      registrations.push(route.request().postDataJSON());
+      return route.fulfill({ status: 201, json: { username, email } });
+    },
+  });
+  await page.goto('/register');
+  await page.getByLabel('Имя пользователя').fill(username);
+  await page.getByLabel('Электронная почта').fill(email);
+
+  const passwordInput = page.getByLabel('Пароль', { exact: true });
+  const confirmationInput = page.getByLabel('Подтверждение пароля');
+  const register = page.getByRole('button', { name: 'Зарегистрироваться' });
+  for (const length of [7, 33]) {
+    const password = '😀'.repeat(length);
+    await passwordInput.fill(password);
+    await confirmationInput.fill(password);
+    await register.click();
+    await expect(page.getByRole('alert')).toHaveText('Пароль должен содержать от 8 до 32 символов.');
+  }
+  expect(registrations).toHaveLength(0);
+
+  const password = ` ${'😀'.repeat(30)} `;
+  await passwordInput.fill(password);
+  await confirmationInput.fill(password);
+  await register.click();
+  await expect(page).toHaveURL(/\/login$/);
+  expect(registrations).toEqual([{ username, email, password, password_confirm: password }]);
+});
+
+test('FR.AUTH.01 — форма передаёт проверку email серверу', async ({ page }) => {
+  const username = 'new_user';
+  const email = 'josé@example.com';
+  const addresses: string[] = [];
+  await stubApi(page, {
+    'POST /auth/register': async (route) => {
+      const requestEmail = route.request().postDataJSON().email;
+      addresses.push(requestEmail);
+      if (requestEmail === email) {
+        await route.fulfill({ status: 201, json: { username, email } });
+        return;
+      }
+      await route.fulfill({
+        status: 422,
+        json: { detail: [{ loc: ['body', 'email'], msg: 'Введите корректный адрес электронной почты.', type: 'value_error' }] },
+      });
+    },
+  });
+  await page.goto('/register');
+  await page.getByLabel('Имя пользователя').fill(username);
+  await page.getByLabel('Пароль', { exact: true }).fill('test-password');
+  await page.getByLabel('Подтверждение пароля').fill('test-password');
+
+  const emailInput = page.getByLabel('Электронная почта');
+  const register = page.getByRole('button', { name: 'Зарегистрироваться' });
+  await emailInput.fill('not-an-address');
+  await register.click();
+  await expect(page.getByRole('alert')).toHaveText('Электронная почта: Введите корректный адрес электронной почты.');
+
+  await emailInput.fill(email);
+  await register.click();
+  await expect(page).toHaveURL(/\/login$/);
+  expect(addresses).toEqual(['not-an-address', email]);
+});
+
+test('FR.USER.02 — форма профиля применяет лимиты Unicode на имя и описание', async ({ page }) => {
+  const displayName = '😀'.repeat(100);
+  const bio = '😀'.repeat(1000);
+  const savedChanges: unknown[] = [];
+
+  await seedSession(page, 'viewer-token');
+  await stubApi(page, {
+    'GET /users/reviewer/movies': respond(resultPage([])),
+    'PATCH /users/me/profile': (route) => {
+      const changes = route.request().postDataJSON();
+      savedChanges.push(changes);
+      return route.fulfill({ json: { ...profile, ...changes } });
+    },
+  });
+  await page.goto('/profile/me/edit');
+
+  const nameInput = page.getByLabel('Отображаемое имя');
+  const bioInput = page.getByLabel('Описание');
+  const save = page.getByRole('button', { name: 'Сохранить', exact: true });
+  await nameInput.fill(`${displayName}😀`);
+  await expect(nameInput).toHaveValue(`${displayName}😀`);
+  await expect(page.getByText('Отображаемое имя должно содержать не более 100 символов.')).toBeVisible();
+  await expect(save).toBeDisabled();
+
+  await nameInput.fill(displayName);
+  await bioInput.fill(`${bio}😀`);
+  await expect(bioInput).toHaveValue(`${bio}😀`);
+  await expect(page.getByText('Описание должно содержать не более 1000 символов.')).toBeVisible();
+  await expect(save).toBeDisabled();
+  expect(savedChanges).toHaveLength(0);
+
+  await bioInput.fill(bio);
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page).toHaveURL(/\/profile\/reviewer$/);
+  expect(savedChanges).toEqual([{ display_name: displayName, bio }]);
+});
 
 test('FR.MOV.09 — каталог восстанавливает фильтры, страницу и прокрутку', async ({ page }) => {
   const movies = Array.from({ length: 20 }, (_, index) => movie(index + 1));
@@ -362,14 +477,51 @@ test('FR.CNT.12 — поиск в списке сбрасывает страни
   expect(search.get('page')).toBe('1');
 });
 
+test('FR.CNT.12 — поиск в списке принимает 200 символов Unicode без обрезания', async ({ page }) => {
+  const searchTerm = '🎬'.repeat(200);
+  const longerTerm = `${searchTerm}🎬`;
+  const queries: (string | null)[] = [];
+  await seedSession(page, 'viewer-token');
+  await stubApi(page, {
+    'GET /users/reviewer/movies': async (route, url) => {
+      queries.push(url.searchParams.get('q'));
+      await route.fulfill({ json: resultPage([movie(1)]) });
+    },
+  });
+  await page.goto('/lists/watchlist');
+  await expect(page.getByText('Фильм 1', { exact: true })).toBeVisible();
+
+  const search = page.getByRole('searchbox', { name: 'Поиск по названию' });
+  const submit = page.getByRole('button', { name: 'Найти' });
+  await search.focus();
+  await page.keyboard.insertText(` ${searchTerm} `);
+  await submit.click();
+  await expect.poll(() => queries.at(-1)).toBe(searchTerm);
+
+  const previousUrl = page.url();
+  const requestCount = queries.length;
+  await search.fill(longerTerm);
+  await expect(page.getByRole('alert')).toHaveText('Введите до 200 символов для поиска.');
+  await expect(submit).toBeDisabled();
+  await expect(search).toHaveValue(longerTerm);
+  await expect(page).toHaveURL(previousUrl);
+
+  await page.goto(`/lists/watchlist?${new URLSearchParams({ q: longerTerm })}`);
+  await expect(page.getByRole('alert')).toHaveText('Введите до 200 символов для поиска.');
+  await expect(page.getByText('Фильм 1', { exact: true })).toHaveCount(0);
+  expect(queries).toHaveLength(requestCount);
+});
+
 test('FR.AUTH.04 — параллельные 401 используют один refresh и повторяют запросы', async ({ page }) => {
+  const oldToken = mockAccessToken(viewer.id, 'viewer-session', 1000);
+  const newToken = mockAccessToken(viewer.id, 'viewer-session', 2000);
   const headers: Record<string, string[]> = { ratings: [], reviews: [] };
   const refreshHeaders: (string | undefined)[] = [];
   const protectedHandler = (section: string): Handler => async (route) => {
     const authorization = route.request().headers().authorization;
     headers[section].push(authorization);
     await route.fulfill({
-      status: authorization === 'Bearer new-token' ? 200 : 401,
+      status: authorization === `Bearer ${newToken}` ? 200 : 401,
       json: { section },
     });
   };
@@ -378,34 +530,36 @@ test('FR.AUTH.04 — параллельные 401 используют один 
     'GET /users/reviewer/reviews': protectedHandler('reviews'),
     'POST /auth/refresh': async (route) => {
       refreshHeaders.push(route.request().headers()['x-requested-with']);
-      await route.fulfill({ json: { access_token: 'new-token', token_type: 'bearer' } });
+      await route.fulfill({ json: { access_token: newToken, token_type: 'bearer' } });
     },
   });
   await page.goto('/favicon.svg');
 
-  const results = await page.evaluate(async () => {
+  const results = await page.evaluate(async (token) => {
     const modulePath = '/src/api/httpClient.ts';
     const { httpClient, saveAccessToken } = await import(modulePath);
-    saveAccessToken('old-token');
+    saveAccessToken(token);
     const responses = await Promise.all(['ratings', 'reviews'].map(
       (section) => httpClient.get(`/users/reviewer/${section}`),
     ));
     return responses.map((response) => response.data.section);
-  });
+  }, oldToken);
 
   expect(results).toEqual(['ratings', 'reviews']);
   expect(refreshHeaders).toEqual(['XMLHttpRequest']);
   expect(headers).toEqual({
-    ratings: ['Bearer old-token', 'Bearer new-token'],
-    reviews: ['Bearer old-token', 'Bearer new-token'],
+    ratings: [`Bearer ${oldToken}`, `Bearer ${newToken}`],
+    reviews: [`Bearer ${oldToken}`, `Bearer ${newToken}`],
   });
 });
 
 test('FR.AUTH.04 — после временного сбоя refresh сессию можно восстановить повтором', async ({ page }) => {
+  const oldToken = mockAccessToken(viewer.id, 'viewer-session', 1000);
+  const newToken = mockAccessToken(viewer.id, 'viewer-session', 2000);
   let refreshes = 0;
   await stubApi(page, {
     'GET /users/reviewer/ratings': async (route) => {
-      const valid = route.request().headers().authorization === 'Bearer refreshed-token';
+      const valid = route.request().headers().authorization === `Bearer ${newToken}`;
       await route.fulfill({ status: valid ? 200 : 401, json: {} });
     },
     'POST /auth/refresh': async (route) => {
@@ -413,16 +567,16 @@ test('FR.AUTH.04 — после временного сбоя refresh сесси
       if (refreshes === 1) {
         await route.fulfill({ status: 503, json: { detail: 'Unavailable' } });
       } else {
-        await route.fulfill({ json: { access_token: 'refreshed-token', token_type: 'bearer' } });
+        await route.fulfill({ json: { access_token: newToken, token_type: 'bearer' } });
       }
     },
   });
   await page.goto('/favicon.svg');
 
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async (token) => {
     const modulePath = '/src/api/httpClient.ts';
     const { httpClient, getAccessToken, saveAccessToken } = await import(modulePath);
-    saveAccessToken('old-token');
+    saveAccessToken(token);
     const endpoint = '/users/reviewer/ratings';
     const firstStatus = await httpClient.get(endpoint).then(
       (response) => response.status,
@@ -431,13 +585,149 @@ test('FR.AUTH.04 — после временного сбоя refresh сесси
     const retainedToken = getAccessToken();
     const retry = await httpClient.get(endpoint);
     return { firstStatus, retainedToken, retryStatus: retry.status, finalToken: getAccessToken() };
-  });
+  }, oldToken);
 
   expect(result).toEqual({
     firstStatus: 503,
-    retainedToken: 'old-token',
+    retainedToken: oldToken,
     retryStatus: 200,
-    finalToken: 'refreshed-token',
+    finalToken: newToken,
   });
   expect(refreshes).toBe(2);
 });
+
+for (const replacement of [
+  { title: 'другого аккаунта', userId: 'other-user', sessionId: 'other-session' },
+  { title: 'новой сессии того же аккаунта', userId: viewer.id, sessionId: 'new-session' },
+]) {
+  test(`FR.AUTH.04 — refresh с токеном ${replacement.title} отменяет повтор`, async ({ page }) => {
+    const oldToken = mockAccessToken(viewer.id, 'viewer-session', 1000);
+    const replacementToken = mockAccessToken(replacement.userId, replacement.sessionId, 2000);
+    const headers: string[] = [];
+    let refreshes = 0;
+    await stubApi(page, {
+      'GET /users/reviewer/ratings': async (route) => {
+        const authorization = route.request().headers().authorization;
+        headers.push(authorization);
+        await route.fulfill({ status: authorization === `Bearer ${oldToken}` ? 401 : 200, json: {} });
+      },
+      'POST /auth/refresh': async (route) => {
+        refreshes += 1;
+        await route.fulfill({ json: { access_token: replacementToken, token_type: 'bearer' } });
+      },
+    });
+    await page.goto('/favicon.svg');
+
+    const result = await page.evaluate(async (token) => {
+      const modulePath = '/src/api/httpClient.ts';
+      const { getAccessToken, httpClient, saveAccessToken, SESSION_EXPIRED_EVENT } = await import(modulePath);
+      let sessionCleared = false;
+      window.addEventListener(SESSION_EXPIRED_EVENT, () => { sessionCleared = true; }, { once: true });
+      saveAccessToken(token);
+      const failure = await httpClient.get('/users/reviewer/ratings').then(
+        () => null,
+        (error) => error.code,
+      );
+      return { failure, accessToken: getAccessToken(), sessionCleared };
+    }, oldToken);
+
+    expect(result).toEqual({ failure: 'ERR_CANCELED', accessToken: null, sessionCleared: true });
+    expect(headers).toEqual([`Bearer ${oldToken}`]);
+    expect(refreshes).toBe(1);
+  });
+}
+
+test('FR.AUTH.04 — вкладка без access восстанавливает авторизацию по refresh cookie', async ({ page, baseURL }) => {
+  const newToken = mockAccessToken(viewer.id, 'viewer-session', 2000);
+  const refreshCookie = 'movie_service_refresh_token=mock-refresh';
+  const refreshCookies: string[] = [];
+  const authHeaders: string[] = [];
+  await page.context().addCookies([{
+    name: 'movie_service_refresh_token', value: 'mock-refresh',
+    url: new URL('/', baseURL).href, httpOnly: true, sameSite: 'Strict',
+  }]);
+  await stubApi(page, {
+    'POST /auth/refresh': async (route) => {
+      refreshCookies.push((await route.request().allHeaders()).cookie);
+      await route.fulfill({ json: { access_token: newToken, token_type: 'bearer' } });
+    },
+    'GET /auth/me': async (route) => {
+      authHeaders.push(route.request().headers().authorization);
+      await route.fulfill({ json: viewer });
+    },
+  });
+  await page.goto('/');
+
+  await expect(page.getByRole('link', { name: 'Reviewer' })).toHaveAttribute('href', '/profile/reviewer');
+  expect(refreshCookies).toEqual([refreshCookie]);
+  expect([...new Set(authHeaders)]).toEqual([`Bearer ${newToken}`]);
+});
+
+test('FR.FRD.07 — поиск сохраняет полный ник после вставки @ и 20 символов', async ({ page }) => {
+  const username = 'abcdefghijklmnopqrst';
+  const queries: string[] = [];
+  await seedSession(page, 'viewer-token');
+  await stubApi(page, {
+    'GET /friends': respond(resultPage([])),
+    'GET /friends/requests': respond(resultPage([])),
+    'GET /users': async (route, url) => {
+      queries.push(url.searchParams.get('q') ?? '');
+      await route.fulfill({ json: resultPage([{ username, avatar_url: null }]) });
+    },
+  });
+  await page.goto('/friends');
+  await page.getByRole('button', { name: 'Найти друзей' }).click();
+  const search = page.getByRole('searchbox', { name: 'Поиск по нику' });
+  await search.focus();
+  await page.keyboard.insertText(`@${username}`);
+  await page.getByRole('button', { name: 'Найти', exact: true }).click();
+
+  await expect(page.getByRole('link', { name: 'Открыть профиль' })).toHaveAttribute('href', `/profile/${username}`);
+  expect(queries).toEqual([username]);
+
+  await search.fill(`@${username}u`);
+  await page.getByRole('button', { name: 'Найти', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText('Введите не более 20 символов ника.');
+  await expect(search).toHaveValue(`@${username}u`);
+  expect(queries).toEqual([username]);
+});
+
+for (const failingList of ['requests', 'friends'] as const) {
+  const requirement = failingList === 'requests' ? 'FR.FRD.06' : 'FR.FRD.02';
+  const title = failingList === 'requests'
+    ? 'друзья доступны при сбое загрузки заявок'
+    : 'заявки доступны при сбое загрузки друзей';
+
+  test(`${requirement} — ${title}`, async ({ page }) => {
+    const friend = { id: 'friend-id', username: 'friend_user', avatar_url: null };
+    const sender = { id: 'sender-id', username: 'sender_user', avatar_url: null };
+    const unavailable = { detail: 'Список временно недоступен' };
+    const errorMessage = page.getByText('Сервис временно недоступен. Попробуйте позже.');
+    let fail = true;
+    await seedSession(page, 'viewer-token');
+    await stubApi(page, {
+      'GET /friends': (route, url) => fail && failingList === 'friends'
+        ? respond(unavailable, 503)(route, url)
+        : respond(resultPage([friend]))(route, url),
+      'GET /friends/requests': (route, url) => fail && failingList === 'requests'
+        ? respond(unavailable, 503)(route, url)
+        : respond(resultPage([{ id: 1, sender, created_at: '2026-12-01T10:00:00Z' }]))(route, url),
+    });
+    await page.goto('/friends');
+    const friendsTab = page.getByRole('button', { name: /^Мои друзья/ });
+    const requestsTab = page.getByRole('button', { name: /^Входящие заявки/ });
+    if (failingList === 'friends') await requestsTab.click();
+
+    const availableUser = failingList === 'requests' ? friend : sender;
+    await expect(page.getByRole('link', { name: `@${availableUser.username}` })).toBeVisible();
+    await expect(errorMessage).toHaveCount(0);
+
+    await (failingList === 'requests' ? requestsTab : friendsTab).click();
+    await expect(errorMessage).toBeVisible();
+    fail = false;
+    await page.getByRole('button', { name: 'Повторить' }).click();
+
+    const recoveredUser = failingList === 'requests' ? sender : friend;
+    await expect(page.getByRole('link', { name: `@${recoveredUser.username}` })).toBeVisible();
+  });
+}

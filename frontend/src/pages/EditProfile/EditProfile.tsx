@@ -10,6 +10,9 @@ import { Spinner } from '../../components/Spinner/Spinner';
 import styles from './EditProfile.module.css';
 import { Avatar } from '../../components/Avatar/Avatar';
 
+const MAX_DISPLAY_NAME_LENGTH = 100;
+const MAX_BIO_LENGTH = 1_000;
+
 function ProfileForm({ profile, token }: { profile: FullProfile; token: string }) {
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -39,10 +42,13 @@ function ProfileForm({ profile, token }: { profile: FullProfile; token: string }
   if (bio !== (savedProfile.bio ?? '')) changes.bio = bio || null;
   if (isPrivate !== savedProfile.is_private) changes.is_private = isPrivate;
   const hasChanges = Object.keys(changes).length > 0 || avatarFile !== null;
+  const displayNameTooLong = Array.from(displayName).length > MAX_DISPLAY_NAME_LENGTH;
+  const bioTooLong = Array.from(bio).length > MAX_BIO_LENGTH;
+  const canSave = hasChanges && !displayNameTooLong && !bioTooLong;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pendingSave.current || !hasChanges) return;
+    if (pendingSave.current || !canSave) return;
     const controller = new AbortController();
     pendingSave.current = controller;
     setLoading(true);
@@ -91,9 +97,15 @@ function ProfileForm({ profile, token }: { profile: FullProfile; token: string }
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               placeholder="Ваше имя"
-              maxLength={100}
+              aria-invalid={displayNameTooLong || undefined}
+              aria-describedby={displayNameTooLong ? 'profile-display-name-error' : undefined}
               disabled={loading}
             />
+            {displayNameTooLong && (
+              <p id="profile-display-name-error" className={styles.error} role="alert">
+                Отображаемое имя должно содержать не более {MAX_DISPLAY_NAME_LENGTH} символов.
+              </p>
+            )}
           </div>
           <div className={styles.field}>
             <label htmlFor="profile-bio" className={styles.label}>Описание</label>
@@ -104,9 +116,15 @@ function ProfileForm({ profile, token }: { profile: FullProfile; token: string }
               onChange={(e) => setBio(e.target.value)}
               placeholder="Пара слов о себе..."
               rows={3}
-              maxLength={1000}
+              aria-invalid={bioTooLong || undefined}
+              aria-describedby={bioTooLong ? 'profile-bio-error' : undefined}
               disabled={loading}
             />
+            {bioTooLong && (
+              <p id="profile-bio-error" className={styles.error} role="alert">
+                Описание должно содержать не более {MAX_BIO_LENGTH} символов.
+              </p>
+            )}
           </div>
           <div className={styles.field}>
             <label htmlFor="profile-avatar" className={styles.label}>Фотография профиля</label>
@@ -145,7 +163,7 @@ function ProfileForm({ profile, token }: { profile: FullProfile; token: string }
           </div>
           {error && <p className={styles.error} role="alert">{error}</p>}
           <div className={styles.buttonsRow}>
-            <button type="submit" className={styles.saveBtn} disabled={loading || !hasChanges}>
+            <button type="submit" className={styles.saveBtn} disabled={loading || !canSave}>
               {loading ? 'Сохранение...' : 'Сохранить'}
             </button>
             <button

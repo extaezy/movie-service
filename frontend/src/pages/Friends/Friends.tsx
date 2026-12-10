@@ -31,6 +31,7 @@ function UserSearch({ token }: { token: string }) {
   const [result, setResult] = useState<Awaited<ReturnType<typeof searchUsersApi>> | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [inputError, setInputError] = useState('');
 
   useEffect(() => {
     if (!query) return;
@@ -56,6 +57,11 @@ function UserSearch({ token }: { token: string }) {
   const search = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const value = input.trim().replace(/^@/, '').trim();
+    if ([...value].length > 20) {
+      setInputError('Введите не более 20 символов ника.');
+      return;
+    }
+    setInputError('');
     setInput(value);
     setQuery(value);
     setPage(1);
@@ -73,12 +79,17 @@ function UserSearch({ token }: { token: string }) {
           aria-label="Поиск по нику"
           placeholder="Ник пользователя или его часть"
           className={styles.searchInput}
-          maxLength={input.startsWith('@') ? 21 : 20}
+          aria-invalid={Boolean(inputError)}
+          aria-describedby={inputError ? 'friends-search-error' : undefined}
           value={input}
-          onChange={(event) => setInput(event.target.value)}
+          onChange={(event) => {
+            setInput(event.target.value);
+            setInputError('');
+          }}
         />
         <button type="submit" className={styles.primaryBtn} disabled={loading}>Найти</button>
       </form>
+      {inputError && <p id="friends-search-error" role="alert" className={styles.error}>{inputError}</p>}
       {!query ? (
         <EmptyState message="Введите ник, чтобы найти пользователя и открыть его профиль" />
       ) : loading ? (
@@ -128,26 +139,45 @@ function FriendsView({ token }: { token: string }) {
     if (activeTab === 'search') return;
     const controller = new AbortController();
     const { signal } = controller;
-    Promise.all([
+
+    function loadList<T extends { total_pages: number }>(
+      request: Promise<T>,
+      isActive: boolean,
+      setResult: (result: T | null) => void,
+      errorMessage: string,
+    ) {
+      request.then(
+        (result) => {
+          if (signal.aborted) return;
+          const lastPage = Math.max(1, result.total_pages);
+          if (isActive && page > lastPage) {
+            setPage(lastPage);
+            return;
+          }
+          setResult(result);
+          if (isActive) setLoading(false);
+        },
+        (err: unknown) => {
+          if (signal.aborted) return;
+          setResult(null);
+          if (!isActive) return;
+          setError(getApiErrorMessage(err, errorMessage));
+          setLoading(false);
+        },
+      );
+    }
+
+    loadList(
       getFriendsApi(activeTab === 'friends' ? page : 1, token, signal),
+      activeTab === 'friends',
+      setFriends,
+      'Не удалось загрузить список друзей.',
+    );
+    loadList(
       getIncomingRequestsApi(activeTab === 'requests' ? page : 1, token, signal),
-    ]).then(
-      ([friendPage, requestPage]) => {
-        if (signal.aborted) return;
-        const activePage = activeTab === 'friends' ? friendPage : requestPage;
-        if (page > Math.max(1, activePage.total_pages)) {
-          setPage(Math.max(1, activePage.total_pages));
-          return;
-        }
-        setFriends(friendPage);
-        setRequests(requestPage);
-        setLoading(false);
-      },
-      (err: unknown) => {
-        if (signal.aborted) return;
-        setError(getApiErrorMessage(err, 'Не удалось загрузить друзей и заявки.'));
-        setLoading(false);
-      },
+      activeTab === 'requests',
+      setRequests,
+      'Не удалось загрузить входящие заявки.',
     );
     return () => controller.abort();
   }, [activeTab, page, revision, token]);

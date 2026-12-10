@@ -24,14 +24,8 @@ export const Register: React.FC = () => {
     e.preventDefault();
     setError('');
 
-    if (!username || !email || !password || !passwordConfirm) {
+    if (!username || !email.trim() || !password || !passwordConfirm) {
       setError('Заполните все обязательные поля');
-      return;
-    }
-
-    const emailField = e.currentTarget.elements.namedItem('email');
-    if (emailField instanceof HTMLInputElement && emailField.validity.typeMismatch) {
-      setError('Введите корректный адрес электронной почты.');
       return;
     }
 
@@ -85,7 +79,9 @@ export const Register: React.FC = () => {
             <input
               id="register-email"
               name="email"
-              type="email"
+              type="text"
+              inputMode="email"
+              autoComplete="email"
               className={styles.input}
               value={email}
               onChange={(e) => setEmail(e.target.value)}

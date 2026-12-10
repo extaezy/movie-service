@@ -89,12 +89,9 @@ export const MovieCard: React.FC<MovieCardProps> = ({
             {movie.is_watchlist ? '✓ В списке' : '+ В список'}
           </button>
         )}
-        <div className={styles.footerActions}>
-          {movie.trailer_url && /^https?:\/\//i.test(movie.trailer_url) && (
-            <a href={movie.trailer_url} className={styles.trailerBtn} target="_blank" rel="noreferrer">▶ Трейлер</a>
-          )}
-          <Link to={to} className={styles.infoBtn} aria-label={`Подробнее о фильме «${movie.title}»`}>i</Link>
-        </div>
+        {movie.trailer_url && /^https?:\/\//i.test(movie.trailer_url) && <div className={styles.footerActions}>
+          <a href={movie.trailer_url} className={styles.trailerBtn} target="_blank" rel="noreferrer">▶ Трейлер</a>
+        </div>}
       </div>
     </article>
   );

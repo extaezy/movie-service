@@ -8,6 +8,7 @@ import styles from './Login.module.css';
 export const Login: React.FC = () => {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -26,7 +27,7 @@ export const Login: React.FC = () => {
 
     setLoading(true);
     try {
-      await login({ identifier, password });
+      await login({ identifier, password, remember_me: rememberMe });
       showToast('Успешный вход!');
       navigate('/');
     } catch (err: unknown) {
@@ -62,6 +63,14 @@ export const Login: React.FC = () => {
               placeholder="Введите пароль"
             />
           </div>
+          <label className={styles.rememberMe}>
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.target.checked)}
+            />
+            <span>Запомнить меня</span>
+          </label>
           <button type="submit" className={styles.submitBtn} disabled={loading}>
             {loading ? 'Вход...' : 'Войти'}
           </button>

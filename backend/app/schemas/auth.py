@@ -62,6 +62,7 @@ class UserRegisterResponse(BaseModel):
 class UserLogin(BaseModel):
     identifier: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=1, max_length=128)
+    remember_me: bool = False
 
 
 class TokenResponse(BaseModel):

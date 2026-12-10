@@ -34,6 +34,7 @@ from app.schemas.movies import (
 )
 from app.schemas.ratings import PersonalRatingResponse, RatingResponse, RatingUpdate
 from app.services.movie_ranking_service import discover_ranked_movies
+from app.services.movie_search_service import SearchSort, search_sorted_movie_page
 from app.services.similar_movie_service import get_similar_movies
 
 router = APIRouter(prefix="/movies", tags=["movies"])
@@ -87,9 +88,18 @@ async def discover_movies(
 async def search_movies(
     q: Annotated[MovieSearchQuery, Query()],
     page: Annotated[int, Query(ge=1, le=TMDB_MAX_PAGE)] = 1,
+    year: Annotated[int | None, Query(ge=1, le=9999)] = None,
+    sort: SearchSort | None = None,
+    tmdb_genre_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
 ):
+    if tmdb_genre_id is not None:
+        raise HTTPException(422, "Жанр недоступен при поиске по названию")
     async with open_tmdb_client() as client:
-        return await client.search_movies(q, page)
+        if sort is not None:
+            return await search_sorted_movie_page(
+                client, q, page=page, year=year, sort=sort
+            )
+        return await client.search_movies(q, page, year=year)
 
 
 @router.get("/tmdb/{tmdb_id}", response_model=MovieDetailResponse)

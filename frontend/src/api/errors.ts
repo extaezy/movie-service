@@ -7,7 +7,7 @@ interface ApiErrorResponse {
 const fieldLabels: Record<string, string> = {
   identifier: 'Имя пользователя или email',
   username: 'Имя пользователя',
-  email: 'Email',
+  email: 'Электронная почта',
   password: 'Пароль',
   password_confirm: 'Подтверждение пароля',
 };

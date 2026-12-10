@@ -2,6 +2,7 @@ import asyncio
 from datetime import date
 from time import monotonic
 from typing import Literal
+from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
 
@@ -20,7 +21,7 @@ RANKING_LOAD_TIMEOUT = 8
 RankingKey = tuple[str, str, date, int | None, int | None]
 RankingOrder = Literal["vote_average.desc", "vote_count.desc"]
 ranking_cache: dict[RankingKey, tuple[float, tuple[TMDBMovie, ...]]] = {}
-ranking_load_lock = asyncio.Lock()
+ranking_load_locks: WeakValueDictionary[RankingKey, asyncio.Lock] = WeakValueDictionary()
 ranking_requests = asyncio.Semaphore(3)
 
 
@@ -104,9 +105,10 @@ async def discover_ranked_movies(
     key = (str(client.client.base_url), client.language, today, tmdb_genre_id, year)
     movies = get_cached_ranking(key)
     if movies is None:
+        ranking_lock = ranking_load_locks.setdefault(key, asyncio.Lock())
         try:
             async with asyncio.timeout(RANKING_LOAD_TIMEOUT):
-                async with ranking_load_lock:
+                async with ranking_lock:
                     movies = get_cached_ranking(key)
                     if movies is None:
                         movies = await load_ranked_movies(

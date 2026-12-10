@@ -15,6 +15,7 @@ from app.api.reviews import router as reviews_router
 from app.api.users import router as users_router
 from app.core.config import settings
 from app.db.database import engine
+from app.schemas.auth import registration_validation_message
 from app.services.nyt_scheduler import open_nyt_scheduler
 
 
@@ -50,7 +51,11 @@ async def handle_request_validation_error(
         return await request_validation_exception_handler(request, exc)
 
     errors = [
-        {"loc": error["loc"], "msg": error["msg"], "type": error["type"]}
+        {
+            "loc": error["loc"],
+            "msg": registration_validation_message(error["loc"], error["type"]),
+            "type": error["type"],
+        }
         for error in exc.errors()
     ]
     return JSONResponse(status_code=422, content={"detail": errors})

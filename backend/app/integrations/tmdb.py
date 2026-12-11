@@ -173,7 +173,7 @@ class TMDBClient:
         filters: dict[str, str | int] = {"query": query}
         if year is not None:
             filters["primary_release_year"] = year
-        return await self._get_movie_page("search/movie", page, filters)
+        return await self._get_movie_page("search/movie", page, filters, year=year)
 
     async def get_recommendations(
         self, tmdb_id: int, page: int = 1
@@ -230,12 +230,17 @@ class TMDBClient:
         if year is not None:
             filters["primary_release_year"] = year
 
-        result = await self._get_movie_page("discover/movie", page, filters)
+        result = await self._get_movie_page("discover/movie", page, filters, year=year)
         result.total_pages = min(result.total_pages, TMDB_MAX_PAGE)
         return result
 
     async def _get_movie_page(
-        self, endpoint: str, page: int, filters: dict[str, str | int]
+        self,
+        endpoint: str,
+        page: int,
+        filters: dict[str, str | int],
+        *,
+        year: int | None,
     ) -> TMDBSearchResult:
         try:
             response = await self.client.get(
@@ -248,7 +253,7 @@ class TMDBClient:
                 },
             )
             response.raise_for_status()
-            return TMDBSearchResult.model_validate(response.json())
+            result = TMDBSearchResult.model_validate(response.json())
         except httpx.HTTPStatusError as exc:
             logger.warning(
                 "TMDB %s failed with HTTP %s", endpoint, exc.response.status_code
@@ -260,6 +265,17 @@ class TMDBClient:
         except (ValidationError, ValueError):
             logger.warning("TMDB %s returned invalid data", endpoint)
             raise HTTPException(502, "TMDB вернул некорректные данные") from None
+
+        if year is not None and result.results:
+            result.results = [
+                movie
+                for movie in result.results
+                if movie.release_date is not None and movie.release_date.year == year
+            ]
+            if not result.results:
+                result.total_pages = 0
+                result.total_results = 0
+        return result
 
 
 @asynccontextmanager

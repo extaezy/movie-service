@@ -538,6 +538,10 @@ async def test_discover_is_public_and_translates_request_parameters(
     tmdb_search_payload.update(page=page, total_pages=500, total_results=10000)
     expected_json = deepcopy(tmdb_search_expected_json)
     expected_json.update(page=page, total_pages=500, total_results=10000)
+    if "year" in params:
+        release_date = date(params["year"], 3, 31).isoformat()
+        tmdb_search_payload["results"][0]["release_date"] = release_date
+        expected_json["results"][0]["release_date"] = release_date
     movie_api.use_upstream(
         lambda request: httpx.Response(200, json=tmdb_search_payload)
     )

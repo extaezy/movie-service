@@ -5,16 +5,41 @@ import { useToast } from '../../context/ToastContext';
 import { getApiErrorMessage } from '../../api/errors';
 import styles from './Login.module.css';
 
+const REMEMBERED_IDENTIFIER_KEY = 'movie_service_remembered_identifier';
+
+const getRememberedIdentifier = () => {
+  try {
+    return localStorage.getItem(REMEMBERED_IDENTIFIER_KEY) ?? '';
+  } catch {
+    return '';
+  }
+};
+
+const saveRememberedIdentifier = (identifier: string) => {
+  try {
+    if (identifier) localStorage.setItem(REMEMBERED_IDENTIFIER_KEY, identifier);
+    else localStorage.removeItem(REMEMBERED_IDENTIFIER_KEY);
+  } catch {
+    return;
+  }
+};
+
 export const Login: React.FC = () => {
-  const [identifier, setIdentifier] = useState('');
+  const [identifier, setIdentifier] = useState(getRememberedIdentifier);
   const [password, setPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(false);
+  const [rememberMe, setRememberMe] = useState(Boolean(identifier));
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   const { login } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
+
+  const handleRememberMeChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const { checked } = event.target;
+    setRememberMe(checked);
+    if (!checked) saveRememberedIdentifier('');
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,7 +52,8 @@ export const Login: React.FC = () => {
 
     setLoading(true);
     try {
-      await login({ identifier, password, remember_me: rememberMe });
+      await login({ identifier, password });
+      if (rememberMe) saveRememberedIdentifier(identifier);
       showToast('Успешный вход!');
       navigate('/');
     } catch (err: unknown) {
@@ -42,7 +68,7 @@ export const Login: React.FC = () => {
       <div className={styles.card}>
         <h1 className={styles.title}>Вход в Movie Service</h1>
         {error && <div className={styles.commonError}>{error}</div>}
-        <form onSubmit={handleSubmit} className={styles.form}>
+        <form onSubmit={handleSubmit} className={styles.form} autoComplete="off">
           <div className={styles.field}>
             <label className={styles.label}>Имя пользователя или email</label>
             <input
@@ -67,7 +93,8 @@ export const Login: React.FC = () => {
             <input
               type="checkbox"
               checked={rememberMe}
-              onChange={(e) => setRememberMe(e.target.checked)}
+              onChange={handleRememberMeChange}
+              disabled={loading}
             />
             <span>Запомнить меня</span>
           </label>

@@ -70,7 +70,11 @@ export const getDiscoverMoviesApi = async (
   params: DiscoverParams,
   signal: AbortSignal,
 ): Promise<TmdbMoviePage> => {
-  const response = await httpClient.get<TmdbMoviePage>('/movies/discover', { params, signal });
+  const response = await httpClient.get<TmdbMoviePage>('/movies/discover', {
+    params: params.sort === 'rating_desc' ? { ...params, russian_titles_only: true } : params,
+    signal,
+    timeout: params.sort === 'rating_desc' ? 15_000 : httpClient.defaults.timeout,
+  });
   return response.data;
 };
 

@@ -1,4 +1,4 @@
-.pagination, .buttons {
+.pagination, .buttons, .jumpForm {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10,7 +10,7 @@
   margin-top: 16px;
   color: #b7b3c5;
 }
-.pagination button {
+.pagination button, .jumpForm input {
   border: 1px solid #494055;
   border-radius: 8px;
   background: #1a1a24;
@@ -18,6 +18,11 @@
   padding: 9px 12px;
   font: inherit;
 }
+.jumpForm input {
+  box-sizing: border-box;
+  width: 9rem;
+}
+.jumpForm input:focus-visible { outline: 1px solid #7c3aed; }
 .pagination button { cursor: pointer; }
 .pagination button:hover:not(:disabled), .pagination button[aria-current='page'] { background: #7c3aed; }
 .pagination button:disabled { opacity: .4; cursor: not-allowed; }

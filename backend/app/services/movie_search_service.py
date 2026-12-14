@@ -3,14 +3,14 @@ from typing import Literal
 
 from fastapi import HTTPException
 
-from app.core.catalog import tmdb_rating_score
+from app.core.catalog import TMDB_RATED_MAX_PAGES, tmdb_rating_score
 from app.integrations.tmdb import TMDBClient, TMDBMovie, TMDBSearchResult
 
 SearchSort = Literal["popularity_desc", "rating_desc"]
 SEARCH_PAGE_SIZE = 20
-RATED_SEARCH_MAX_PAGES = 5
 RATED_SEARCH_MIN_VOTES = 10
-RATED_SEARCH_TIMEOUT = 8
+RATED_SEARCH_TIMEOUT = 15
+rated_search_requests = asyncio.Semaphore(5)
 
 
 def popularity_sort_key(movie: TMDBMovie) -> tuple[bool, float, int]:
@@ -29,15 +29,16 @@ async def fetch_search_page(
 async def load_rated_search_matches(
     client: TMDBClient, query: str, year: int | None
 ) -> list[TMDBMovie]:
+    async def fetch_rated_page(page: int) -> TMDBSearchResult:
+        async with rated_search_requests:
+            return await fetch_search_page(client, query, page, year)
+
     try:
         async with asyncio.timeout(RATED_SEARCH_TIMEOUT):
-            first = await fetch_search_page(client, query, 1, year)
-            last_page = min(first.total_pages, RATED_SEARCH_MAX_PAGES)
+            first = await fetch_rated_page(1)
+            last_page = min(first.total_pages, TMDB_RATED_MAX_PAGES)
             remaining_pages = await asyncio.gather(
-                *(
-                    fetch_search_page(client, query, page, year)
-                    for page in range(2, last_page + 1)
-                ),
+                *(fetch_rated_page(page) for page in range(2, last_page + 1)),
                 return_exceptions=True,
             )
     except TimeoutError:
@@ -50,7 +51,7 @@ async def load_rated_search_matches(
         if isinstance(result, BaseException):
             raise result
         matches.extend(result.results)
-    return matches[: RATED_SEARCH_MAX_PAGES * SEARCH_PAGE_SIZE]
+    return matches[: TMDB_RATED_MAX_PAGES * SEARCH_PAGE_SIZE]
 
 
 def rank_search_matches(matches: list[TMDBMovie]) -> list[TMDBMovie]:

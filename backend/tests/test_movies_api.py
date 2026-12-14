@@ -182,7 +182,7 @@ async def test_search_returns_empty_results(movies_client, movie_api):
     assert movie_api.database_calls == []
 
 
-@pytest.mark.parametrize(("query", "page"), [("a", 1), ("a" * 200, 500)])
+@pytest.mark.parametrize(("query", "page"), [("a", 1), ("a" * 100, 500)])
 async def test_search_accepts_parameter_boundaries(
     movies_client, movie_api, query, page
 ):
@@ -202,11 +202,11 @@ async def test_search_validates_length_after_trimming(movies_client, movie_api):
     payload = {"page": 1, "total_pages": 0, "total_results": 0, "results": []}
     movie_api.use_upstream(lambda request: httpx.Response(200, json=payload))
     response = await movies_client.get(
-        "/movies/search", params={"q": " " + "a" * 200 + " "}
+        "/movies/search", params={"q": " " + "a" * 100 + " "}
     )
     assert response.status_code == 200
     assert response.json() == payload
-    assert movie_api.upstream_requests[0].url.params["query"] == "a" * 200
+    assert movie_api.upstream_requests[0].url.params["query"] == "a" * 100
     assert movie_api.database_calls == []
 
 
@@ -216,7 +216,7 @@ async def test_search_validates_length_after_trimming(movies_client, movie_api):
         {},
         {"q": ""},
         {"q": "   "},
-        {"q": "a" * 201},
+        {"q": "a" * 101},
         {"q": "Матрица", "page": 0},
         {"q": "Матрица", "page": 501},
         {"q": "Матрица", "page": "invalid"},
@@ -678,34 +678,36 @@ async def test_discover_paginates_cached_ranking_and_caps_candidate_pages(
 ):
     def upstream(request):
         page = int(request.url.params["page"])
-        if page == 1:
-            results = [ranking_candidate(movie_id) for movie_id in range(2, 22)]
-        elif page == 5:
-            results = [ranking_candidate(1, average=9)]
-        else:
-            results = []
-        return ranking_page(request, results, total_pages=7)
+        by_average = request.url.params["sort_by"] == "vote_average.desc"
+        first_id = (page - 1) * 20 + 1 + (0 if by_average else 300)
+        average = 9 if by_average and page == 15 else 8
+        results = [
+            ranking_candidate(movie_id, average=average)
+            for movie_id in range(first_id, first_id + 20)
+        ]
+        return ranking_page(request, results, total_pages=17)
 
     movie_api.use_upstream(upstream)
-    for page, expected_ids in [(2, [21]), (1, list(range(1, 21))), (3, [])]:
+    expected_pages = [(20, list(range(381, 401))), (1, list(range(281, 301))), (21, [])]
+    for page, expected_ids in expected_pages:
         response = await movies_client.get(
             "/movies/discover", params={"sort": "rating_desc", "page": page}
         )
         assert response.status_code == 200
         body = response.json()
         assert body["page"] == page
-        assert body["total_results"] == 21
-        assert body["total_pages"] == 2
+        assert body["total_results"] == 400
+        assert body["total_pages"] == 20
         assert [movie["tmdb_id"] for movie in body["results"]] == expected_ids
 
-    assert len(movie_api.upstream_requests) == 10
+    assert len(movie_api.upstream_requests) == 30
     assert {
         (request.url.params["sort_by"], request.url.params["page"])
         for request in movie_api.upstream_requests
     } == {
         (order, str(page))
         for order in ("vote_average.desc", "vote_count.desc")
-        for page in range(1, 6)
+        for page in range(1, 16)
     }
     assert movie_api.database_calls == []
 

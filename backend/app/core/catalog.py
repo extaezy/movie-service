@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
 
 TMDB_RATING_MIN_VOTES = 1000
+TMDB_RATED_MAX_PAGES = 20
 TMDB_RATING_PRIOR = 6
 TMDB_RATING_PRIOR_VOTES = 2000
 MOSCOW_TIMEZONE = timezone(timedelta(hours=3))

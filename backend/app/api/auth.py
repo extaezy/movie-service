@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_user
-from app.core.tokens import REFRESH_TOKEN_LIFETIME, REMEMBERED_REFRESH_TOKEN_LIFETIME
+from app.core.tokens import REFRESH_TOKEN_LIFETIME
 from app.db.database import get_db
 from app.db.models import User
 from app.schemas.auth import (
@@ -48,11 +48,7 @@ async def login(
     response.set_cookie(
         REFRESH_COOKIE,
         refresh_token,
-        max_age=(
-            int(REMEMBERED_REFRESH_TOKEN_LIFETIME.total_seconds())
-            if user.remember_me
-            else None
-        ),
+        max_age=int(REFRESH_TOKEN_LIFETIME.total_seconds()),
         httponly=True,
         secure=request.url.scheme == "https",
         samesite="strict",

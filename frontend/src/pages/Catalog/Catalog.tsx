@@ -13,6 +13,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import styles from './Catalog.module.css';
 import { Pagination } from '../../components/Pagination/Pagination';
+import { limitSearchQuery, MAX_SEARCH_QUERY_LENGTH } from '../../searchQuery';
 import { useCatalogScrollRestoration } from './useCatalogScrollRestoration';
 
 // Загрузка жанров при монтировании
@@ -156,7 +157,9 @@ const CatalogResults = ({ local }: { local: boolean }) => {
   const rawGenre = searchParams.get(genreParam) ?? '';
   const selectedGenre = !searching && /^\d+$/.test(rawGenre) && Number(rawGenre) >= 1 && Number(rawGenre) <= 2147483647 ? rawGenre : '';
   const yearFilter = (searchParams.get('year') ?? '').trim();
-  const sort: TmdbSort = local || searchParams.get('sort') === 'rating_desc' ? 'rating_desc' : 'popularity_desc';
+  const sort: TmdbSort = !local && searchParams.get('sort') === 'popularity_desc'
+    ? 'popularity_desc'
+    : 'rating_desc';
   const [draft, setDraft] = useState({ query: appliedQuery, year: yearFilter, genre: selectedGenre, sort });
   const genreDisabled = !local && Boolean(draft.query.trim());
   const updateParams = useCallback((changes: Record<string, string>, replace = false) => {
@@ -188,7 +191,7 @@ const CatalogResults = ({ local }: { local: boolean }) => {
 
   const year = yearFilter ? Number(yearFilter) : undefined;
   const invalidYear = yearFilter !== '' && !/^[1-9]\d{3}$/.test(yearFilter);
-  const invalidSearch = Array.from(appliedQuery).length > 200;
+  const invalidSearch = Array.from(appliedQuery).length > MAX_SEARCH_QUERY_LENGTH;
 
   useEffect(() => {
     setDraft({ query: appliedQuery, year: yearFilter, genre: selectedGenre, sort });
@@ -269,14 +272,15 @@ const CatalogResults = ({ local }: { local: boolean }) => {
 
   return (
     <>
-      <form className={styles.filtersBar} onSubmit={applyFilters} role="search" aria-label="Поиск фильмов">
+      <form className={styles.filtersBar} onSubmit={applyFilters} autoComplete="off" role="search" aria-label="Поиск фильмов">
         <input
           type="text"
+          autoComplete="off"
           className={styles.searchInput}
           placeholder="Поиск по названию..."
           aria-label="Поиск по названию"
           value={draft.query}
-          onChange={(e) => changeSearch(e.target.value)}
+          onChange={(e) => changeSearch(limitSearchQuery(e.target.value))}
         />
         <select
           className={styles.select}
@@ -295,6 +299,7 @@ const CatalogResults = ({ local }: { local: boolean }) => {
         <input
           type="text"
           inputMode="numeric"
+          autoComplete="off"
           className={styles.yearInput}
           placeholder="Год"
           aria-label="Год выпуска"
@@ -320,7 +325,7 @@ const CatalogResults = ({ local }: { local: boolean }) => {
       ) : loading ? (
         <Spinner />
       ) : invalidSearch ? (
-        <ErrorState message="Введите до 200 символов для поиска." />
+        <ErrorState message={`Введите до ${MAX_SEARCH_QUERY_LENGTH} символов для поиска.`} />
       ) : error ? (
         <ErrorState message={error} onRetry={retryCatalog} />
       ) : (

@@ -87,7 +87,7 @@ function ProfileForm({ profile, token }: { profile: FullProfile; token: string }
     <div className={styles.container}>
       <div className={styles.card}>
         <h1 className={styles.title}>Редактирование профиля</h1>
-        <form onSubmit={handleSubmit} className={styles.form} aria-busy={loading}>
+        <form onSubmit={handleSubmit} className={styles.form} autoComplete="off" aria-busy={loading}>
           <div className={styles.field}>
             <label htmlFor="profile-display-name" className={styles.label}>Отображаемое имя</label>
             <input

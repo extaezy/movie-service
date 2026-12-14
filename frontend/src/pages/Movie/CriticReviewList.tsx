@@ -42,7 +42,7 @@ export function CriticReviewList({ movieId }: CriticReviewListProps) {
       <h3 className={styles.cardTitle}>Рецензии критиков</h3>
       <label className={styles.criticLanguage}>
         Язык
-        <select value={request.language} onChange={(event) => load(1, event.target.value)}>
+        <select value={request.language} onChange={(event) => load(1, event.target.value)} autoComplete="off">
           <option value="">Все языки</option>
           <option value="ru">Русский</option>
           <option value="en">Английский</option>

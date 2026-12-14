@@ -1,4 +1,5 @@
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date
@@ -18,6 +19,7 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.catalog import TMDB_RATING_MIN_VOTES, catalog_today
+from app.core.search import MAX_SEARCH_QUERY_LENGTH
 from app.db.settings import BASE_DIR
 
 logger = logging.getLogger(__name__)
@@ -73,6 +75,16 @@ class TMDBMovie(BaseModel):
     popularity: float | None = Field(default=None, ge=0, allow_inf_nan=False, exclude=True)
     vote_average: float | None = Field(default=None, ge=0, le=10, exclude=True)
     vote_count: int | None = Field(default=None, ge=0, le=2147483647, exclude=True)
+
+    def has_russian_title(self) -> bool:
+        if re.search(r"[А-Яа-яЁё]", self.title) is None:
+            return False
+        if self.original_language == "ru":
+            return True
+        return (
+            self.original_title is not None
+            and self.title.strip().casefold() != self.original_title.strip().casefold()
+        )
 
     @field_validator("release_date", mode="before")
     @classmethod
@@ -166,8 +178,10 @@ class TMDBClient:
         self, query: str, page: int = 1, *, year: int | None = None
     ) -> TMDBSearchResult:
         query = query.strip()
-        if not query or len(query) > 200:
-            raise ValueError("Search query must contain between 1 and 200 characters")
+        if not 1 <= len(query) <= MAX_SEARCH_QUERY_LENGTH:
+            raise ValueError(
+                f"Search query must contain between 1 and {MAX_SEARCH_QUERY_LENGTH} characters"
+            )
         if not 1 <= page <= TMDB_MAX_PAGE:
             raise ValueError("Search page must be between 1 and 500")
         filters: dict[str, str | int] = {"query": query}
@@ -282,6 +296,8 @@ class TMDBClient:
 async def open_tmdb_client(
     config: TMDBSettings | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    *,
+    language: str | None = None,
 ) -> AsyncIterator[TMDBClient]:
     config = config if config is not None else TMDBSettings()
     token = config.tmdb_access_token.get_secret_value().strip()
@@ -294,4 +310,4 @@ async def open_tmdb_client(
         follow_redirects=False,
         transport=transport,
     ) as client:
-        yield TMDBClient(client, config.tmdb_language)
+        yield TMDBClient(client, language or config.tmdb_language)

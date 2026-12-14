@@ -8,9 +8,9 @@
 }
 .tabsBar {
   display: flex;
-  gap: 24px;
+  flex-wrap: wrap;
+  column-gap: 24px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  overflow-x: auto;
 }
 .tabBtn {
   background: transparent;

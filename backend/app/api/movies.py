@@ -5,6 +5,7 @@ from pydantic import StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_user
+from app.core.search import MAX_SEARCH_QUERY_LENGTH
 from app.db.database import get_db
 from app.db.models import Movie, User
 from app.integrations.tmdb import (
@@ -42,7 +43,10 @@ MovieId = Annotated[int, Path(ge=1, le=2147483647)]
 DatabaseSession = Annotated[AsyncSession, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 MovieSearchQuery = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=MAX_SEARCH_QUERY_LENGTH
+    ),
 ]
 
 
@@ -54,7 +58,9 @@ async def get_catalog(
     year: Annotated[int | None, Query(ge=1, le=9999)] = None,
     sort: MovieSort = "release_date_desc",
     q: Annotated[
-        str, StringConstraints(strip_whitespace=True, max_length=200), Query()
+        str,
+        StringConstraints(strip_whitespace=True, max_length=MAX_SEARCH_QUERY_LENGTH),
+        Query(),
     ] = "",
 ) -> MoviePage:
     return await list_movies(
@@ -73,15 +79,27 @@ async def discover_movies(
     tmdb_genre_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
     year: Annotated[int | None, Query(ge=1, le=9999)] = None,
     sort: TMDBDiscoverSort = "popularity_desc",
+    russian_titles_only: bool = False,
 ) -> TMDBSearchResult:
-    async with open_tmdb_client() as client:
+    filter_russian_titles = russian_titles_only and sort != "popularity_desc"
+    language = "ru-RU" if filter_russian_titles else None
+    async with open_tmdb_client(language=language) as client:
         if sort == "rating_desc":
             return await discover_ranked_movies(
-                client, page=page, tmdb_genre_id=tmdb_genre_id, year=year
+                client,
+                page=page,
+                tmdb_genre_id=tmdb_genre_id,
+                year=year,
+                russian_titles_only=filter_russian_titles,
             )
-        return await client.discover_movies(
+        result = await client.discover_movies(
             page=page, tmdb_genre_id=tmdb_genre_id, year=year, sort=sort
         )
+        if filter_russian_titles:
+            result.results = [
+                movie for movie in result.results if movie.has_russian_title()
+            ]
+        return result
 
 
 @router.get("/search", response_model=TMDBSearchResult, response_model_by_alias=False)

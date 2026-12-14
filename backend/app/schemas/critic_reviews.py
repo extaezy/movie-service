@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from pydantic import (
@@ -11,6 +11,10 @@ from pydantic import (
     StringConstraints,
     field_validator,
 )
+
+from app.core.catalog import MOSCOW_TIMEZONE
+
+MIN_PUBLICATION_DATE = datetime(2000, 1, 1, tzinfo=MOSCOW_TIMEZONE)
 
 
 def validate_critic_text(value: str) -> str:
@@ -40,6 +44,15 @@ class CriticReviewCreate(BaseModel):
     title: CriticText | None = None
     excerpt: CriticText
     published_at: AwareDatetime | None = None
+
+    @field_validator("published_at")
+    @classmethod
+    def validate_publication_date(cls, value: datetime | None) -> datetime | None:
+        if value is not None and not MIN_PUBLICATION_DATE <= value <= datetime.now(UTC):
+            raise ValueError(
+                "Укажите дату публикации с 1 января 2000 года по текущий момент"
+            )
+        return value
 
     @field_validator("source_name")
     @classmethod

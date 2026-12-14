@@ -62,7 +62,7 @@ export const Register: React.FC = () => {
       <div className={styles.card}>
         <h1 className={styles.title}>Регистрация</h1>
         {error && <div className={styles.commonError} role="alert">{error}</div>}
-        <form onSubmit={handleSubmit} className={styles.form} noValidate>
+        <form onSubmit={handleSubmit} className={styles.form} autoComplete="off" noValidate>
           <div className={styles.field}>
             <label className={styles.label} htmlFor="register-username">Имя пользователя</label>
             <input
@@ -81,7 +81,6 @@ export const Register: React.FC = () => {
               name="email"
               type="text"
               inputMode="email"
-              autoComplete="email"
               className={styles.input}
               value={email}
               onChange={(e) => setEmail(e.target.value)}

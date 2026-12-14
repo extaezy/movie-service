@@ -14,6 +14,23 @@ import { MoviePicker } from './MoviePicker';
 import type { SelectedMovie } from './MoviePicker';
 
 const accessError = 'Требуются права администратора.';
+const minPublicationTime = Date.parse('2000-01-01T00:00:00+03:00');
+
+function parsePublicationDate(value: string): Date | null {
+  const match = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(value);
+  if (!match) return null;
+
+  const [, day, month, year] = match;
+  const date = new Date(`${year}-${month}-${day}T00:00:00`);
+  if (
+    date.getUTCFullYear() < 1
+    || date.getFullYear() !== Number(year)
+    || date.getMonth() + 1 !== Number(month)
+    || date.getDate() !== Number(day)
+  ) return null;
+
+  return date;
+}
 
 function AdminReviews({ token }: { token: string }) {
   const [query, setQuery] = useState<{ page: number; movieId?: number }>({ page: 1 });
@@ -101,6 +118,19 @@ function AdminReviews({ token }: { token: string }) {
       return;
     }
 
+    const publishedAt = date ? parsePublicationDate(date) : undefined;
+    if (publishedAt === null) {
+      setFormError('Введите корректную дату публикации в формате ДД.ММ.ГГГГ.');
+      return;
+    }
+    if (
+      publishedAt
+      && (publishedAt.getTime() < minPublicationTime || publishedAt.getTime() > Date.now())
+    ) {
+      setFormError('Укажите дату публикации с 1 января 2000 года по текущий момент.');
+      return;
+    }
+
     setFormError('');
     void runMutation('create', async (signal) => {
       const review = await createCriticReviewApi({
@@ -111,7 +141,7 @@ function AdminReviews({ token }: { token: string }) {
         external_url: read('external_url'),
         title: read('title') || undefined,
         excerpt,
-        published_at: date ? new Date(date).toISOString() : undefined,
+        published_at: publishedAt?.toISOString(),
       }, token, signal);
       if (signal.aborted) return;
       form.reset();
@@ -153,7 +183,7 @@ function AdminReviews({ token }: { token: string }) {
       <div className={styles.columns}>
         <section className={styles.panel}>
           <h2>Добавить рецензию</h2>
-          <form onSubmit={createReview}>
+          <form onSubmit={createReview} autoComplete="off">
             <fieldset disabled={pending} className={styles.fields}>
               <MoviePicker label="Фильм для рецензии" value={selectedMovie} onChange={setSelectedMovie} disabled={pending} />
               <label>Источник<input name="source_name" placeholder="Название издания, кроме NYT" required /></label>
@@ -166,7 +196,10 @@ function AdminReviews({ token }: { token: string }) {
               <label>Выдержка<textarea name="excerpt" rows={4} required /></label>
               <label>Автор (необязательно)<input name="critic_name" /></label>
               <label>Заголовок (необязательно)<input name="title" /></label>
-              <label>Дата публикации (местное время, необязательно)<input name="published_at" type="datetime-local" /></label>
+              <label>
+                Дата публикации (необязательно)
+                <input name="published_at" type="text" placeholder="ДД.ММ.ГГГГ" maxLength={10} />
+              </label>
               <button className={styles.primary} type="submit">Добавить</button>
             </fieldset>
             {formError && <p className={styles.error} role="alert">{formError}</p>}
@@ -175,7 +208,7 @@ function AdminReviews({ token }: { token: string }) {
 
         <section className={styles.panel} aria-busy={loading || pending}>
           <h2>Рецензии</h2>
-          <form className={styles.filter} onSubmit={filter}>
+          <form className={styles.filter} onSubmit={filter} autoComplete="off">
             <MoviePicker label="Фильтр по фильму" value={filterMovie} onChange={setFilterMovie} disabled={pending} />
             <button type="submit" disabled={pending}>Применить</button>
             <button type="button" disabled={pending} onClick={() => {

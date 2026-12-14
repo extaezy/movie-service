@@ -583,7 +583,7 @@ export const MoviePage: React.FC<MoviePageProps> = ({ source = 'catalog' }) => {
                     </div>
                   </div>
                 ) : (
-                  <form onSubmit={handleSaveReview} className={styles.reviewForm} aria-busy={pendingReviewAction === 'save'}>
+                  <form onSubmit={handleSaveReview} className={styles.reviewForm} autoComplete="off" aria-busy={pendingReviewAction === 'save'}>
                     <textarea
                       className={styles.textarea}
                       placeholder="Напишите вашу рецензию..."

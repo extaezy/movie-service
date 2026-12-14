@@ -9,6 +9,7 @@ import { EmptyState } from '../../components/EmptyState/EmptyState';
 import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { limitSearchQuery } from '../../searchQuery';
 import styles from './Friends.module.css';
 import { Avatar } from '../../components/Avatar/Avatar';
 
@@ -31,7 +32,6 @@ function UserSearch({ token }: { token: string }) {
   const [result, setResult] = useState<Awaited<ReturnType<typeof searchUsersApi>> | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [inputError, setInputError] = useState('');
 
   useEffect(() => {
     if (!query) return;
@@ -57,11 +57,6 @@ function UserSearch({ token }: { token: string }) {
   const search = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const value = input.trim().replace(/^@/, '').trim();
-    if ([...value].length > 20) {
-      setInputError('Введите не более 20 символов ника.');
-      return;
-    }
-    setInputError('');
     setInput(value);
     setQuery(value);
     setPage(1);
@@ -73,23 +68,18 @@ function UserSearch({ token }: { token: string }) {
 
   return (
     <section className={styles.searchSection} aria-label="Поиск пользователей">
-      <form className={styles.searchForm} onSubmit={search}>
+      <form className={styles.searchForm} onSubmit={search} autoComplete="off">
         <input
           type="search"
+          autoComplete="off"
           aria-label="Поиск по нику"
           placeholder="Ник пользователя или его часть"
           className={styles.searchInput}
-          aria-invalid={Boolean(inputError)}
-          aria-describedby={inputError ? 'friends-search-error' : undefined}
           value={input}
-          onChange={(event) => {
-            setInput(event.target.value);
-            setInputError('');
-          }}
+          onChange={(event) => setInput(limitSearchQuery(event.target.value))}
         />
         <button type="submit" className={styles.primaryBtn} disabled={loading}>Найти</button>
       </form>
-      {inputError && <p id="friends-search-error" role="alert" className={styles.error}>{inputError}</p>}
       {!query ? (
         <EmptyState message="Введите ник, чтобы найти пользователя и открыть его профиль" />
       ) : loading ? (

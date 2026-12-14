@@ -5,7 +5,6 @@ import type { FullProfile } from './profile';
 export interface LoginCredentials {
   identifier: string;
   password: string;
-  remember_me: boolean;
 }
 
 export interface RegisterData {

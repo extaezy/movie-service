@@ -9,7 +9,6 @@ from jwt.exceptions import InvalidTokenError
 from app.core.config import settings
 
 REFRESH_TOKEN_LIFETIME = timedelta(days=7)
-REMEMBERED_REFRESH_TOKEN_LIFETIME = timedelta(days=30)
 
 
 def create_refresh_token() -> str:

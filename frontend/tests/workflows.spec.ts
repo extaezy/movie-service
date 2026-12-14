@@ -477,8 +477,8 @@ test('FR.CNT.12 — поиск в списке сбрасывает страни
   expect(search.get('page')).toBe('1');
 });
 
-test('FR.CNT.12 — поиск в списке принимает 200 символов Unicode без обрезания', async ({ page }) => {
-  const searchTerm = '🎬'.repeat(200);
+test('FR.CNT.12 — поиск в списке ограничен 100 символами Unicode', async ({ page }) => {
+  const searchTerm = '🎬'.repeat(100);
   const longerTerm = `${searchTerm}🎬`;
   const queries: (string | null)[] = [];
   await seedSession(page, 'viewer-token');
@@ -501,13 +501,12 @@ test('FR.CNT.12 — поиск в списке принимает 200 симво
   const previousUrl = page.url();
   const requestCount = queries.length;
   await search.fill(longerTerm);
-  await expect(page.getByRole('alert')).toHaveText('Введите до 200 символов для поиска.');
-  await expect(submit).toBeDisabled();
-  await expect(search).toHaveValue(longerTerm);
+  await expect(submit).toBeEnabled();
+  await expect(search).toHaveValue(searchTerm);
   await expect(page).toHaveURL(previousUrl);
 
   await page.goto(`/lists/watchlist?${new URLSearchParams({ q: longerTerm })}`);
-  await expect(page.getByRole('alert')).toHaveText('Введите до 200 символов для поиска.');
+  await expect(page.getByRole('alert')).toHaveText('Введите до 100 символов для поиска.');
   await expect(page.getByText('Фильм 1', { exact: true })).toHaveCount(0);
   expect(queries).toHaveLength(requestCount);
 });
@@ -663,7 +662,7 @@ test('FR.AUTH.04 — вкладка без access восстанавливает
   expect([...new Set(authHeaders)]).toEqual([`Bearer ${newToken}`]);
 });
 
-test('FR.FRD.07 — поиск сохраняет полный ник после вставки @ и 20 символов', async ({ page }) => {
+test('FR.FRD.07 — поиск сохраняет полный ник после вставки @ и ограничивает запрос', async ({ page }) => {
   const username = 'abcdefghijklmnopqrst';
   const queries: string[] = [];
   await seedSession(page, 'viewer-token');
@@ -685,11 +684,11 @@ test('FR.FRD.07 — поиск сохраняет полный ник после
   await expect(page.getByRole('link', { name: 'Открыть профиль' })).toHaveAttribute('href', `/profile/${username}`);
   expect(queries).toEqual([username]);
 
-  await search.fill(`@${username}u`);
+  const longQuery = `${username}${'u'.repeat(80)}`;
+  await search.fill(`${longQuery}u`);
+  await expect(search).toHaveValue(longQuery);
   await page.getByRole('button', { name: 'Найти', exact: true }).click();
-  await expect(page.getByRole('alert')).toHaveText('Введите не более 20 символов ника.');
-  await expect(search).toHaveValue(`@${username}u`);
-  expect(queries).toEqual([username]);
+  await expect.poll(() => queries).toEqual([username, longQuery]);
 });
 
 for (const failingList of ['requests', 'friends'] as const) {

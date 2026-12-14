@@ -7,6 +7,7 @@ from weakref import WeakValueDictionary
 from fastapi import HTTPException
 
 from app.core.catalog import (
+    TMDB_RATED_MAX_PAGES,
     TMDB_RATING_MIN_VOTES,
     catalog_today,
     tmdb_rating_score,
@@ -14,10 +15,10 @@ from app.core.catalog import (
 from app.integrations.tmdb import TMDBClient, TMDBMovie, TMDBSearchResult
 
 RANKING_PAGE_SIZE = 20
-RANKING_CANDIDATE_PAGES = 5
+RANKING_CANDIDATE_PAGES = 15
 RANKING_CACHE_SECONDS = 900
 RANKING_CACHE_LIMIT = 32
-RANKING_LOAD_TIMEOUT = 8
+RANKING_LOAD_TIMEOUT = 12
 RankingKey = tuple[str, str, date, int | None, int | None]
 RankingOrder = Literal["vote_average.desc", "vote_count.desc"]
 ranking_cache: dict[RankingKey, tuple[float, tuple[TMDBMovie, ...]]] = {}
@@ -99,7 +100,12 @@ async def load_ranked_movies(
 
 
 async def discover_ranked_movies(
-    client: TMDBClient, *, page: int, tmdb_genre_id: int | None, year: int | None
+    client: TMDBClient,
+    *,
+    page: int,
+    tmdb_genre_id: int | None,
+    year: int | None,
+    russian_titles_only: bool = False,
 ) -> TMDBSearchResult:
     today = catalog_today()
     key = (str(client.client.base_url), client.language, today, tmdb_genre_id, year)
@@ -124,6 +130,9 @@ async def discover_ranked_movies(
             raise HTTPException(
                 502, "TMDB не успел загрузить рейтинг. Повторите запрос"
             ) from None
+    if russian_titles_only:
+        movies = tuple(movie for movie in movies if movie.has_russian_title())
+    movies = movies[: RANKING_PAGE_SIZE * TMDB_RATED_MAX_PAGES]
     offset = (page - 1) * RANKING_PAGE_SIZE
     return TMDBSearchResult(
         page=page,

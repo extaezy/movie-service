@@ -5,6 +5,7 @@ from pydantic import StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_user, get_optional_current_user
+from app.core.search import MAX_SEARCH_QUERY_LENGTH
 from app.db.database import get_db
 from app.db.models import Movie, User
 from app.repositories.list_repository import (
@@ -24,7 +25,7 @@ MovieId = Annotated[int, Path(ge=1, le=2147483647)]
 DatabaseSession = Annotated[AsyncSession, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 MovieTitleSearch = Annotated[
-    str, StringConstraints(strip_whitespace=True, max_length=200)
+    str, StringConstraints(strip_whitespace=True, max_length=MAX_SEARCH_QUERY_LENGTH)
 ]
 
 

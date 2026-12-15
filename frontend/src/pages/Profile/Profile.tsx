@@ -67,11 +67,14 @@ async function loadProfileSection(
 
 const emptyMessages = { lists: 'Список пуст', ratings: 'Нет оценок', reviews: 'Нет рецензий' };
 
-function ProfileSection({ username, token, tab, listType }: ProfileRequest & { tab: ProfileTab; listType: ListType }) {
+function ProfileSection({
+  username, token, tab, listType, isOwnProfile,
+}: ProfileRequest & { tab: ProfileTab; listType: ListType; isOwnProfile: boolean }) {
   const [page, setPage] = useState(1);
   const [attempt, setAttempt] = useState(0);
   const [section, setSection] = useState<Awaited<ReturnType<typeof loadProfileSection>> | null>(null);
   const [error, setError] = useState('');
+  const [revealedSpoilers, setRevealedSpoilers] = useState<number[]>([]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -140,7 +143,15 @@ function ProfileSection({ username, token, tab, listType }: ProfileRequest & { t
                 <span className={styles.reviewDate}>{new Date(review.created_at).toLocaleDateString('ru-RU')}</span>
               </div>
               {review.contains_spoilers && <span className={styles.spoilerTag}>Спойлер</span>}
-              <p className={styles.reviewBody}>{review.text}</p>
+              {review.contains_spoilers && !isOwnProfile && !revealedSpoilers.includes(review.id) ? (
+                <button
+                  type="button"
+                  className={styles.revealSpoilerBtn}
+                  onClick={() => setRevealedSpoilers((previous) => [...previous, review.id])}
+                >
+                  Показать рецензию со спойлером
+                </button>
+              ) : <p className={styles.reviewBody}>{review.text}</p>}
             </div>
           ))}
         </div>
@@ -247,6 +258,7 @@ function ProfileView({ username, token, isOwnProfile }: ProfileRequest & { isOwn
               token={token}
               tab={activeTab}
               listType={activeListSubTab}
+              isOwnProfile={isOwnProfile}
             />
           </div>
         </>

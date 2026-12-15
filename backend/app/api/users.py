@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.api.dependencies import get_current_user, get_optional_current_user
+from app.core.search import MAX_SEARCH_QUERY_LENGTH
 from app.db.database import get_db
 from app.db.models import Profile, User
 from app.repositories.profile_repository import (
@@ -48,7 +49,9 @@ async def find_users(
     response: Response,
     q: Annotated[
         str,
-        StringConstraints(strip_whitespace=True, min_length=1, max_length=20),
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=MAX_SEARCH_QUERY_LENGTH
+        ),
         Query(),
     ],
     page: PageNumber = 1,

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getApiErrorMessage } from '../../api/errors';
 import { getMovieReviewsApi } from '../../api/movieDetail';
@@ -9,9 +9,7 @@ import styles from './Movie.module.css';
 
 interface UserReviewListProps {
   movieId: string;
-  demoReviews?: Review[];
   currentUsername?: string;
-  onOwnReview: (movieId: string, review: Review) => void;
 }
 
 interface LoadedReviews {
@@ -20,24 +18,21 @@ interface LoadedReviews {
   reviews: Review[];
 }
 
-export const UserReviewList = ({ movieId, demoReviews, currentUsername, onOwnReview }: UserReviewListProps) => {
-  const isDemo = demoReviews !== undefined;
+export const UserReviewList = ({ movieId, currentUsername }: UserReviewListProps) => {
+  const headingId = useId();
   const [loaded, setLoaded] = useState<LoadedReviews>({ page: 0, totalPages: 0, reviews: [] });
   const [request, setRequest] = useState({ page: 1 });
-  const [loading, setLoading] = useState(!isDemo);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [revealedSpoilers, setRevealedSpoilers] = useState<string[]>([]);
 
   useEffect(() => {
-    if (isDemo) return;
     const controller = new AbortController();
     const { signal } = controller;
 
     getMovieReviewsApi(movieId, request.page, signal)
       .then((data) => {
         if (signal.aborted) return;
-        const ownReview = data.reviews.find((review) => review.author.username === currentUsername);
-        if (ownReview) onOwnReview(movieId, ownReview);
 
         setLoaded((previous) => {
           const previousIds = new Set(previous.reviews.map((review) => review.id));
@@ -55,18 +50,18 @@ export const UserReviewList = ({ movieId, demoReviews, currentUsername, onOwnRev
       });
 
     return () => controller.abort();
-  }, [currentUsername, isDemo, movieId, onOwnReview, request]);
+  }, [movieId, request]);
 
   const loadPage = (page: number) => {
     setLoading(true);
     setError('');
     setRequest({ page });
   };
-  const reviews = demoReviews ?? loaded.reviews;
+  const { reviews } = loaded;
 
   return (
-    <div className={styles.card} aria-busy={loading}>
-      <h3 className={styles.cardTitle}>Рецензии пользователей</h3>
+    <section className={styles.card} aria-labelledby={headingId} aria-busy={loading}>
+      <h3 id={headingId} className={styles.cardTitle}>Рецензии пользователей</h3>
       {reviews.length > 0 && (
         <div className={styles.reviewsList}>
           {reviews.map((review) => (
@@ -82,7 +77,7 @@ export const UserReviewList = ({ movieId, demoReviews, currentUsername, onOwnRev
                   {new Date(review.created_at).toLocaleDateString()}
                 </time>
               </div>
-              {review.is_spoiler && !revealedSpoilers.includes(review.id) ? (
+              {review.is_spoiler && review.author.username !== currentUsername && !revealedSpoilers.includes(review.id) ? (
                 <button
                   type="button"
                   className={styles.revealSpoilerBtn}
@@ -114,6 +109,6 @@ export const UserReviewList = ({ movieId, demoReviews, currentUsername, onOwnRev
           Показать ещё
         </button>
       )}
-    </div>
+    </section>
   );
 };

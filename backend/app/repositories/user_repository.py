@@ -26,7 +26,7 @@ async def create_user(
     except IntegrityError as exc:
         if getattr(exc.orig, "sqlstate", None) == "23505":
             raise UserAlreadyExistsError(
-                "Email или username уже зарегистрирован"
+                "Имя пользователя или адрес электронной почты уже используется."
             ) from exc
         raise
     return user

@@ -1,4 +1,3 @@
-import { apiClient } from './client';
 import { httpClient } from './httpClient';
 
 export interface TmdbGenre {
@@ -71,12 +70,25 @@ export const getDiscoverMoviesApi = async (
   params: DiscoverParams,
   signal: AbortSignal,
 ): Promise<TmdbMoviePage> => {
-  const response = await httpClient.get<TmdbMoviePage>('/movies/discover', { params, signal });
+  const response = await httpClient.get<TmdbMoviePage>('/movies/discover', {
+    params: params.sort === 'rating_desc' ? { ...params, russian_titles_only: true } : params,
+    signal,
+    timeout: params.sort === 'rating_desc' ? 15_000 : httpClient.defaults.timeout,
+  });
   return response.data;
 };
 
-export const searchMoviesApi = async (q: string, page: number, signal: AbortSignal): Promise<TmdbMoviePage> => {
-  const response = await httpClient.get<TmdbMoviePage>('/movies/search', { params: { q, page }, signal });
+export const searchMoviesApi = async (
+  q: string,
+  page: number,
+  signal: AbortSignal,
+  filters: Partial<Pick<DiscoverParams, 'year' | 'sort'>> = {},
+): Promise<TmdbMoviePage> => {
+  const response = await httpClient.get<TmdbMoviePage>('/movies/search', {
+    params: { q, page, ...filters },
+    signal,
+    timeout: 25_000,
+  });
   return response.data;
 };
 
@@ -90,8 +102,3 @@ export const getSimilarMoviesApi = async (movieId: string, signal: AbortSignal):
 
 export const getTmdbPosterUrl = (path: string | null): string =>
   path?.startsWith('/') ? `https://image.tmdb.org/t/p/w500${path}` : '';
-
-export const toggleFavoriteApi = async (movieId: string): Promise<{ is_favorite: boolean }> => {
-  const response = await apiClient.post<{ is_favorite: boolean }>(`/movies/${movieId}/favorite`);
-  return response.data;
-};

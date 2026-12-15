@@ -9,6 +9,7 @@ import { EmptyState } from '../../components/EmptyState/EmptyState';
 import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { limitSearchQuery } from '../../searchQuery';
 import styles from './Friends.module.css';
 import { Avatar } from '../../components/Avatar/Avatar';
 
@@ -67,15 +68,15 @@ function UserSearch({ token }: { token: string }) {
 
   return (
     <section className={styles.searchSection} aria-label="Поиск пользователей">
-      <form className={styles.searchForm} onSubmit={search}>
+      <form className={styles.searchForm} onSubmit={search} autoComplete="off">
         <input
           type="search"
+          autoComplete="off"
           aria-label="Поиск по нику"
           placeholder="Ник пользователя или его часть"
           className={styles.searchInput}
-          maxLength={input.startsWith('@') ? 21 : 20}
           value={input}
-          onChange={(event) => setInput(event.target.value)}
+          onChange={(event) => setInput(limitSearchQuery(event.target.value))}
         />
         <button type="submit" className={styles.primaryBtn} disabled={loading}>Найти</button>
       </form>
@@ -128,26 +129,45 @@ function FriendsView({ token }: { token: string }) {
     if (activeTab === 'search') return;
     const controller = new AbortController();
     const { signal } = controller;
-    Promise.all([
+
+    function loadList<T extends { total_pages: number }>(
+      request: Promise<T>,
+      isActive: boolean,
+      setResult: (result: T | null) => void,
+      errorMessage: string,
+    ) {
+      request.then(
+        (result) => {
+          if (signal.aborted) return;
+          const lastPage = Math.max(1, result.total_pages);
+          if (isActive && page > lastPage) {
+            setPage(lastPage);
+            return;
+          }
+          setResult(result);
+          if (isActive) setLoading(false);
+        },
+        (err: unknown) => {
+          if (signal.aborted) return;
+          setResult(null);
+          if (!isActive) return;
+          setError(getApiErrorMessage(err, errorMessage));
+          setLoading(false);
+        },
+      );
+    }
+
+    loadList(
       getFriendsApi(activeTab === 'friends' ? page : 1, token, signal),
+      activeTab === 'friends',
+      setFriends,
+      'Не удалось загрузить список друзей.',
+    );
+    loadList(
       getIncomingRequestsApi(activeTab === 'requests' ? page : 1, token, signal),
-    ]).then(
-      ([friendPage, requestPage]) => {
-        if (signal.aborted) return;
-        const activePage = activeTab === 'friends' ? friendPage : requestPage;
-        if (page > Math.max(1, activePage.total_pages)) {
-          setPage(Math.max(1, activePage.total_pages));
-          return;
-        }
-        setFriends(friendPage);
-        setRequests(requestPage);
-        setLoading(false);
-      },
-      (err: unknown) => {
-        if (signal.aborted) return;
-        setError(getApiErrorMessage(err, 'Не удалось загрузить друзей и заявки.'));
-        setLoading(false);
-      },
+      activeTab === 'requests',
+      setRequests,
+      'Не удалось загрузить входящие заявки.',
     );
     return () => controller.abort();
   }, [activeTab, page, revision, token]);

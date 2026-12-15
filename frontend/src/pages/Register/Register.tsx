@@ -5,6 +5,10 @@ import { registerApi } from '../../api/auth';
 import { getApiErrorMessage } from '../../api/errors';
 import styles from './Register.module.css';
 
+const minPasswordLength = 8;
+const maxPasswordLength = 32;
+const passwordLengthMessage = `Пароль должен содержать от ${minPasswordLength} до ${maxPasswordLength} символов.`;
+
 export const Register: React.FC = () => {
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
@@ -16,17 +20,18 @@ export const Register: React.FC = () => {
   const { showToast } = useToast();
   const navigate = useNavigate();
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError('');
 
-    if (!username || !email || !password || !passwordConfirm) {
+    if (!username || !email.trim() || !password || !passwordConfirm) {
       setError('Заполните все обязательные поля');
       return;
     }
 
-    if (password.length < 8) {
-      setError('Пароль должен содержать не менее 8 символов');
+    const passwordLength = Array.from(password).length;
+    if (passwordLength < minPasswordLength || passwordLength > maxPasswordLength) {
+      setError(passwordLengthMessage);
       return;
     }
 
@@ -56,22 +61,26 @@ export const Register: React.FC = () => {
     <div className={styles.container}>
       <div className={styles.card}>
         <h1 className={styles.title}>Регистрация</h1>
-        {error && <div className={styles.commonError}>{error}</div>}
-        <form onSubmit={handleSubmit} className={styles.form}>
+        {error && <div className={styles.commonError} role="alert">{error}</div>}
+        <form onSubmit={handleSubmit} className={styles.form} autoComplete="off" noValidate>
           <div className={styles.field}>
-            <label className={styles.label}>Имя пользователя</label>
+            <label className={styles.label} htmlFor="register-username">Имя пользователя</label>
             <input
+              id="register-username"
               type="text"
               className={styles.input}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="username"
+              placeholder="Например, kinofan"
             />
           </div>
           <div className={styles.field}>
-            <label className={styles.label}>Email</label>
+            <label className={styles.label} htmlFor="register-email">Электронная почта</label>
             <input
-              type="email"
+              id="register-email"
+              name="email"
+              type="text"
+              inputMode="email"
               className={styles.input}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -79,18 +88,21 @@ export const Register: React.FC = () => {
             />
           </div>
           <div className={styles.field}>
-            <label className={styles.label}>Пароль</label>
+            <label className={styles.label} htmlFor="register-password">Пароль</label>
             <input
+              id="register-password"
               type="password"
               className={styles.input}
+              aria-describedby="register-password-length"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Не менее 8 символов"
             />
+            <small className={styles.label} id="register-password-length">От {minPasswordLength} до {maxPasswordLength} символов</small>
           </div>
           <div className={styles.field}>
-            <label className={styles.label}>Подтверждение пароля</label>
+            <label className={styles.label} htmlFor="register-password-confirm">Подтверждение пароля</label>
             <input
+              id="register-password-confirm"
               type="password"
               className={styles.input}
               value={passwordConfirm}

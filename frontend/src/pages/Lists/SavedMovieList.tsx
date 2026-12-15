@@ -11,18 +11,22 @@ import { MovieCard } from '../../components/MovieCard/MovieCard';
 import { Spinner } from '../../components/Spinner/Spinner';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { limitSearchQuery, MAX_SEARCH_QUERY_LENGTH } from '../../searchQuery';
 import { ListTabs } from './Lists';
 import styles from './Lists.module.css';
 
 export const SavedMovieList = ({ listType }: { listType: ListType }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const supportsFilters = listType === 'watched' || listType === 'watchlist';
-  const query = supportsFilters ? (searchParams.get('q') ?? '').trim().slice(0, 200) : '';
+  const query = supportsFilters ? (searchParams.get('q') ?? '').trim() : '';
+  const queryTooLong = Array.from(query).length > MAX_SEARCH_QUERY_LENGTH;
   const genreParam = supportsFilters ? Number(searchParams.get('genre_id')) : 0;
   const genreId = Number.isInteger(genreParam) && genreParam > 0 && genreParam <= 2147483647
     ? genreParam
     : undefined;
   const [titleInput, setTitleInput] = useState(query);
+  const title = titleInput.trim();
+  const titleTooLong = Array.from(title).length > MAX_SEARCH_QUERY_LENGTH;
   const [genres, setGenres] = useState<Awaited<ReturnType<typeof getLocalGenresApi>>>([]);
   const [genreError, setGenreError] = useState('');
   const [genreLoading, setGenreLoading] = useState(true);
@@ -46,7 +50,7 @@ export const SavedMovieList = ({ listType }: { listType: ListType }) => {
 
   const searchByTitle = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const title = titleInput.trim();
+    if (titleTooLong) return;
     setTitleInput(title);
     if (title === query) return;
     const params = new URLSearchParams(searchParams);
@@ -67,17 +71,19 @@ export const SavedMovieList = ({ listType }: { listType: ListType }) => {
     <div className={styles.container}>
       <ListTabs currentType={listType} />
       {supportsFilters && (
-        <form className={styles.filtersBar} onSubmit={searchByTitle}>
+        <form className={styles.filtersBar} onSubmit={searchByTitle} autoComplete="off">
           <input
             type="search"
+            autoComplete="off"
             aria-label="Поиск по названию"
             placeholder="Название фильма"
+            aria-invalid={titleTooLong || undefined}
+            aria-describedby={titleTooLong ? 'list-search-error' : undefined}
             value={titleInput}
-            maxLength={200}
-            onChange={(event) => setTitleInput(event.target.value)}
+            onChange={(event) => setTitleInput(limitSearchQuery(event.target.value))}
             className={styles.searchInput}
           />
-          <button type="submit" className={styles.pageBtn}>Найти</button>
+          <button type="submit" className={styles.pageBtn} disabled={titleTooLong}>Найти</button>
           <select
             aria-label="Жанр"
             className={styles.genreSelect}
@@ -93,13 +99,20 @@ export const SavedMovieList = ({ listType }: { listType: ListType }) => {
           </select>
         </form>
       )}
+      {supportsFilters && titleTooLong && (
+        <div id="list-search-error" role="alert">
+          <ErrorState message={`Введите до ${MAX_SEARCH_QUERY_LENGTH} символов для поиска.`} />
+        </div>
+      )}
       {genreError && <ErrorState message={genreError} onRetry={() => setGenreAttempt((previous) => previous + 1)} />}
-      <MovieListResults
-        key={`${listType}:${genreId ?? ''}:${query}`}
-        listType={listType}
-        query={query}
-        genreId={genreId}
-      />
+      {!queryTooLong && (
+        <MovieListResults
+          key={`${listType}:${genreId ?? ''}:${query}`}
+          listType={listType}
+          query={query}
+          genreId={genreId}
+        />
+      )}
     </div>
   );
 };

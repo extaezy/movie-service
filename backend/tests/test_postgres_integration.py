@@ -58,7 +58,7 @@ async def database():
     url = make_url(TEST_DATABASE_URL)
     if url.host not in {"localhost", "127.0.0.1", "::1"}:
         pytest.fail(
-            "Integration tests require a disposable LOCAL database, never shared Supabase"
+            "Integration tests require a disposable local PostgreSQL database"
         )
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("DATABASE_URL", TEST_DATABASE_URL)

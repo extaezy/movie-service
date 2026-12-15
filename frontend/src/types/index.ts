@@ -24,8 +24,6 @@ export interface Movie {
   is_favorite?: boolean;
   is_watchlist?: boolean;
   rating?: number;
-  kp_rating?: number;
-  imdb_rating?: number;
   trailer_url?: string;
 }
 

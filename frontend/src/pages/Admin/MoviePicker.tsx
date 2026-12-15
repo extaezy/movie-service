@@ -4,6 +4,7 @@ import { getLocalMoviesApi, getTmdbPosterUrl } from '../../api/movies';
 import { getApiErrorMessage } from '../../api/errors';
 import { ErrorState } from '../../components/ErrorState/ErrorState';
 import { Spinner } from '../../components/Spinner/Spinner';
+import { limitSearchQuery } from '../../searchQuery';
 import styles from './Admin.module.css';
 
 export interface SelectedMovie {
@@ -75,8 +76,8 @@ export function MoviePicker({ label, value, disabled, onChange }: {
         <>
           <label>
             {label}
-            <input type="search" aria-label={`${label}: поиск по названию`} placeholder="Начните вводить название фильма" maxLength={200} disabled={disabled} value={input}
-              onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
+            <input type="search" aria-label={`${label}: поиск по названию`} placeholder="Начните вводить название фильма" autoComplete="off" disabled={disabled} value={input}
+              onChange={(event) => setInput(limitSearchQuery(event.target.value))} onKeyDown={(event) => {
                 if (event.key === 'Enter') { event.preventDefault(); setQuery(input.trim()); setPage(1); }
               }} />
           </label>

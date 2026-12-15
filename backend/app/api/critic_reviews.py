@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_admin
 from app.db.database import get_db
-from app.db.models import Movie, User
+from app.db.models import Movie
 from app.repositories.critic_review_repository import (
     InactiveCriticSourceError,
     create_critic_review,
@@ -21,7 +21,6 @@ from app.schemas.critic_reviews import (
 
 router = APIRouter(tags=["critic_reviews"])
 DatabaseSession = Annotated[AsyncSession, Depends(get_db)]
-CurrentAdmin = Annotated[User, Depends(get_current_admin)]
 MovieId = Annotated[int, Path(ge=1, le=2147483647)]
 ReviewId = Annotated[int, Path(ge=1, le=2147483647)]
 PRIVATE_HEADERS = {"Cache-Control": "no-store"}
@@ -42,9 +41,12 @@ async def get_movie_critic_reviews(
     return reviews
 
 
-@router.get("/admin/critic-reviews", response_model=CriticReviewPage)
+@router.get(
+    "/admin/critic-reviews",
+    response_model=CriticReviewPage,
+    dependencies=[Depends(get_current_admin)],
+)
 async def get_admin_critic_reviews(
-    admin: CurrentAdmin,
     session: DatabaseSession,
     response: Response,
     movie_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
@@ -58,11 +60,13 @@ async def get_admin_critic_reviews(
 
 
 @router.post(
-    "/admin/critic-reviews", status_code=201, response_model=CriticReviewResponse
+    "/admin/critic-reviews",
+    status_code=201,
+    response_model=CriticReviewResponse,
+    dependencies=[Depends(get_current_admin)],
 )
 async def post_critic_review(
     entry: CriticReviewCreate,
-    admin: CurrentAdmin,
     session: DatabaseSession,
     response: Response,
 ) -> CriticReviewResponse:
@@ -88,9 +92,13 @@ async def post_critic_review(
     return review
 
 
-@router.delete("/admin/critic-reviews/{review_id}", status_code=204)
+@router.delete(
+    "/admin/critic-reviews/{review_id}",
+    status_code=204,
+    dependencies=[Depends(get_current_admin)],
+)
 async def delete_critic_review_by_id(
-    review_id: ReviewId, admin: CurrentAdmin, session: DatabaseSession
+    review_id: ReviewId, session: DatabaseSession
 ) -> Response:
     if not await delete_critic_review(session, review_id):
         raise HTTPException(404, "Рецензия не найдена", headers=PRIVATE_HEADERS)

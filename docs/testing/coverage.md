@@ -155,7 +155,3 @@ npm.cmd run test:e2e
 | NFR.MAINT.01,03 | Alembic upgrade head; coverage --source=app | Миграции и порог 70% проверяются при полном прогоне |
 
 Дополнительные technical-проверки test_local_movie_read_recovers_after_connection_termination и test_local_movie_read_replaces_dead_idle_connection подтверждают детали пула. Smoke test_database_auth_with_rollback диагностирует выбранное окружение. Они не дублируются в обязательной матрице пользовательских сценариев.
-
-## Оставшиеся пробелы MVP
-
-- Нагрузочные требования, перезапуск процесса backend, сохранность Docker volume и отсутствие секретов во всех компонентах остаются отдельными проверками.

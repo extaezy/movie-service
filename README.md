@@ -9,4 +9,3 @@
 - [База данных и ER-схема](docs/database.md)
 - [API](docs/api.md)
 - [План клиентской части](docs/frontend.md)
-
